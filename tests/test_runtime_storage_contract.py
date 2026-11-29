@@ -195,6 +195,18 @@ class PlatformInboxAdapterTests(unittest.TestCase):
                 PRIMARY KEY(platform_id, platform_queue_id, response_index)
             )
         """)
+        self.db.execute("""
+            CREATE TABLE platform_dead_letters (
+                platform_id TEXT NOT NULL, platform_dead_letter_id TEXT NOT NULL,
+                original_platform_queue_id TEXT, update_id TEXT,
+                platform_chat_id TEXT NOT NULL, message_text TEXT NOT NULL,
+                response_plan TEXT, response_index INTEGER NOT NULL DEFAULT 0,
+                attempts INTEGER NOT NULL, last_error TEXT, failed_at REAL NOT NULL,
+                status TEXT NOT NULL DEFAULT 'open', requeued_at REAL,
+                requeued_platform_queue_id TEXT,
+                PRIMARY KEY(platform_id, platform_dead_letter_id)
+            )
+        """)
         self.storage = PlatformInboxStorage(self.db)
         self.context = PlatformRuntimeContext("rubika")
 
@@ -546,3 +558,119 @@ class PlatformInboxAdapterTests(unittest.TestCase):
             with self.subTest(worker_id=worker_id, now=now):
                 with self.assertRaises(ValueError):
                     self.storage.claim_next(self.context, worker_id, now)
+
+
+    def test_complete_item_commits_history_feedback_and_deletion_atomically(self):
+        import json
+        self.db.execute("""
+            INSERT INTO platform_message_queue(
+                platform_id, platform_queue_id, platform_chat_id, message_text,
+                status, locked_by, response_plan, response_index, history_user,
+                history_assistant, feedback_action
+            ) VALUES('rubika', 'q-done', 'chat-1', 'hello', 'processing',
+                     'worker-1', ?, 1, 'question', 'answer', 'set')
+        """, (json.dumps([{"chat_id":"chat-1","text":"reply"}]),))
+        self.db.execute("""
+            INSERT INTO platform_delivery_outbox(
+                platform_id, platform_queue_id, response_index, platform_chat_id,
+                message_text, status, created_at, updated_at
+            ) VALUES('rubika','q-done',0,'chat-1','reply','sent',1,2)
+        """)
+        self.db.commit()
+        self.assertTrue(self.storage.complete_item(self.context, "q-done", "worker-1"))
+        self.db.commit()
+        self.assertEqual(self.db.execute("SELECT COUNT(*) n FROM platform_message_queue").fetchone()["n"],0)
+        history=self.db.execute("""
+            SELECT role,content FROM platform_conversation_history
+            WHERE platform_id='rubika' AND platform_chat_id='chat-1'
+            ORDER BY created_at,entry_id
+        """).fetchall()
+        self.assertEqual([(x["role"],x["content"]) for x in history],[("assistant","answer"),("user","question")])
+        self.assertEqual(self.db.execute("""
+            SELECT COUNT(*) n FROM platform_feedback_pending
+            WHERE platform_id='rubika' AND platform_chat_id='chat-1'
+        """).fetchone()["n"],1)
+
+    def test_complete_item_refuses_unsent_or_unowned_work(self):
+        import json
+        self.db.execute("""
+            INSERT INTO platform_message_queue(
+                platform_id,platform_queue_id,platform_chat_id,status,locked_by,
+                response_plan,response_index
+            ) VALUES('rubika','q-incomplete','chat','processing','worker-1',?,1)
+        """,(json.dumps([{"chat_id":"chat","text":"x"}]),))
+        self.db.commit()
+        self.assertFalse(self.storage.complete_item(self.context,"q-incomplete","worker-1"))
+        self.assertFalse(self.storage.complete_item(self.context,"q-incomplete","worker-old"))
+        self.assertEqual(self.db.execute("SELECT COUNT(*) n FROM platform_message_queue").fetchone()["n"],1)
+
+    def test_retry_refuses_any_possibly_delivered_receipt(self):
+        self.db.execute("""
+            INSERT INTO platform_message_queue(platform_id,platform_queue_id,status,locked_by)
+            VALUES('rubika','q-retry','processing','worker-1')
+        """)
+        self.db.execute("""
+            INSERT INTO platform_delivery_outbox(
+                platform_id,platform_queue_id,response_index,platform_chat_id,
+                message_text,status,created_at,updated_at
+            ) VALUES('rubika','q-retry',0,'chat','x','sent',1,1)
+        """)
+        self.db.commit()
+        self.assertFalse(self.storage.retry_item(self.context,"q-retry","worker-1",200,"temporary"))
+        row=self.db.execute("SELECT status,locked_by FROM platform_message_queue WHERE platform_queue_id='q-retry'").fetchone()
+        self.assertEqual((row["status"],row["locked_by"]),("processing","worker-1"))
+
+    def test_retry_releases_owned_item_when_no_delivery_started(self):
+        self.db.execute("""
+            INSERT INTO platform_message_queue(platform_id,platform_queue_id,status,locked_by)
+            VALUES('rubika','q-retry-safe','processing','worker-1')
+        """)
+        self.db.commit()
+        self.assertTrue(self.storage.retry_item(self.context,"q-retry-safe","worker-1",200,"temporary"))
+        row=self.db.execute("SELECT status,locked_by,retry_at,attempts,last_error FROM platform_message_queue WHERE platform_queue_id='q-retry-safe'").fetchone()
+        self.assertEqual((row["status"],row["locked_by"],row["retry_at"],row["attempts"],row["last_error"]),("pending",None,200.0,1,"temporary"))
+
+    def test_dead_letter_preserves_plan_and_does_not_rewrite_delivery_receipt(self):
+        import json
+        self.db.execute("""
+            INSERT INTO platform_message_queue(
+                platform_id,platform_queue_id,update_id,platform_chat_id,message_text,
+                status,locked_by,response_plan,response_index,attempts
+            ) VALUES('rubika','q-dead','u1','chat','hello','processing','worker-1',?,1,2)
+        """,(json.dumps([{"chat_id":"chat","text":"part"}]),))
+        self.db.execute("""
+            INSERT INTO platform_delivery_outbox(
+                platform_id,platform_queue_id,response_index,platform_chat_id,
+                message_text,status,created_at,updated_at
+            ) VALUES('rubika','q-dead',0,'chat','part','uncertain',1,2)
+        """)
+        self.db.commit()
+        moved=self.storage.move_to_dead_letter(self.context,"q-dead","worker-1","provider outcome unknown")
+        self.assertEqual(moved["platform_dead_letter_id"],"queue:q-dead")
+        dead=self.db.execute("SELECT * FROM platform_dead_letters WHERE platform_id='rubika'").fetchone()
+        self.assertEqual(dead["response_index"],1)
+        self.assertEqual(dead["attempts"],3)
+        self.assertEqual(dead["last_error"],"provider outcome unknown")
+        self.assertEqual(self.db.execute("SELECT COUNT(*) n FROM platform_message_queue").fetchone()["n"],0)
+        self.assertEqual(self.db.execute("SELECT status FROM platform_delivery_outbox WHERE platform_queue_id='q-dead'").fetchone()["status"],"uncertain")
+
+    def test_expired_sending_receipt_is_quarantined_not_reclaimed(self):
+        self.db.execute("""
+            INSERT INTO platform_message_queue(
+                platform_id,platform_queue_id,platform_chat_id,queued_at,status,
+                locked_by,lease_until
+            ) VALUES('rubika','q-expired-send','chat',1,'processing','old-worker',10)
+        """)
+        self.db.execute("""
+            INSERT INTO platform_delivery_outbox(
+                platform_id,platform_queue_id,response_index,platform_chat_id,
+                message_text,status,created_at,updated_at
+            ) VALUES('rubika','q-expired-send',0,'chat','possibly sent','sending',1,1)
+        """)
+        self.db.commit()
+        self.assertIsNone(self.storage.claim_next(self.context,"worker-new",100))
+        queue=self.db.execute("SELECT status,locked_by,last_error FROM platform_message_queue WHERE platform_queue_id='q-expired-send'").fetchone()
+        receipt=self.db.execute("SELECT status FROM platform_delivery_outbox WHERE platform_queue_id='q-expired-send'").fetchone()
+        self.assertEqual(queue["status"],"blocked")
+        self.assertIsNone(queue["locked_by"])
+        self.assertEqual(receipt["status"],"uncertain")

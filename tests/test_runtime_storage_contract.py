@@ -27,8 +27,9 @@ class _MinimalStorage:
         return True
 
     def persist_response_plan(
-        self, context, queue_id, worker_id, response_plan,
-        history_user=None, history_assistant=None, feedback_action=None,
+        self, context, queue_id, worker_id, response_plan, lease_until,
+        history_user=None, history_assistant=None, clear_history=False,
+        feedback_action=None,
     ):
         return True
 
@@ -168,6 +169,16 @@ class PlatformInboxAdapterTests(unittest.TestCase):
             CREATE TABLE platform_feedback_pending (
                 platform_id TEXT NOT NULL, platform_chat_id TEXT NOT NULL,
                 PRIMARY KEY(platform_id, platform_chat_id)
+            )
+        """)
+        self.db.execute("""
+            CREATE TABLE platform_message_queue (
+                platform_id TEXT NOT NULL, platform_queue_id TEXT NOT NULL,
+                status TEXT NOT NULL, locked_by TEXT, response_plan TEXT,
+                response_index INTEGER NOT NULL DEFAULT 0, history_user TEXT,
+                history_assistant TEXT, clear_history INTEGER NOT NULL DEFAULT 0,
+                feedback_action TEXT, lease_until REAL NOT NULL DEFAULT 0,
+                PRIMARY KEY(platform_id, platform_queue_id)
             )
         """)
         self.db.execute("""
@@ -332,3 +343,102 @@ class PlatformInboxAdapterTests(unittest.TestCase):
             self.storage.get_delivery(self.context, "q", -1)
         with self.assertRaises(ValueError):
             self.storage.transition_delivery(self.context, "q", True, "pending", "sending")
+
+
+    def test_response_plan_persists_atomically_for_current_worker(self):
+        import json
+        self.db.execute("""
+            INSERT INTO platform_message_queue(
+                platform_id, platform_queue_id, status, locked_by
+            ) VALUES('rubika', 'q-plan', 'processing', 'worker-1')
+        """)
+        self.db.commit()
+        plan = [
+            {"chat_id": "chat-1", "text": "first", "reply_markup": {"keyboard": []}},
+            {"chat_id": 42, "text": "second"},
+        ]
+        lease_until = 123456.0
+        self.assertTrue(self.storage.persist_response_plan(
+            self.context, "q-plan", "worker-1", plan, lease_until,
+            history_user="question", history_assistant="answer",
+            clear_history=True, feedback_action="set",
+        ))
+        queue = self.db.execute("""
+            SELECT response_plan, response_index, history_user, history_assistant,
+                   clear_history, feedback_action, lease_until
+            FROM platform_message_queue
+            WHERE platform_id='rubika' AND platform_queue_id='q-plan'
+        """).fetchone()
+        self.assertEqual(json.loads(queue["response_plan"]), plan)
+        self.assertEqual(queue["response_index"], 0)
+        self.assertEqual(queue["history_user"], "question")
+        self.assertEqual(queue["history_assistant"], "answer")
+        self.assertEqual(queue["clear_history"], 1)
+        self.assertEqual(queue["feedback_action"], "set")
+        self.assertEqual(queue["lease_until"], lease_until)
+        rows = self.db.execute("""
+            SELECT response_index, platform_chat_id, message_text, reply_markup, status
+            FROM platform_delivery_outbox
+            WHERE platform_id='rubika' AND platform_queue_id='q-plan'
+            ORDER BY response_index
+        """).fetchall()
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0]["platform_chat_id"], "chat-1")
+        self.assertEqual(rows[0]["status"], "pending")
+        self.assertEqual(json.loads(rows[0]["reply_markup"]), {"keyboard": []})
+        self.assertEqual(rows[1]["platform_chat_id"], "42")
+        # A second plan cannot overwrite an existing plan or reset receipts.
+        self.assertFalse(self.storage.persist_response_plan(
+            self.context, "q-plan", "worker-1",
+            [{"chat_id": "chat-1", "text": "replacement"}], lease_until + 1,
+        ))
+        self.assertEqual(
+            self.storage.get_delivery(self.context, "q-plan", 0)["message_text"],
+            "first",
+        )
+
+    def test_response_plan_rejects_stale_worker_and_invalid_input_without_writes(self):
+        self.db.executemany("""
+            INSERT INTO platform_message_queue(
+                platform_id, platform_queue_id, status, locked_by
+            ) VALUES('rubika', ?, 'processing', ?)
+        """, [("q-stale", "worker-current"), ("q-invalid", "worker-1")])
+        self.db.commit()
+        self.assertFalse(self.storage.persist_response_plan(
+            self.context, "q-stale", "worker-old",
+            [{"chat_id": "chat", "text": "no"}], 123.0,
+        ))
+        with self.assertRaisesRegex(ValueError, "chat_id"):
+            self.storage.persist_response_plan(
+                self.context, "q-invalid", "worker-1",
+                [{"chat_id": "", "text": "invalid"}], 123.0,
+            )
+        row = self.db.execute("""
+            SELECT response_plan FROM platform_message_queue
+            WHERE platform_id='rubika' AND platform_queue_id='q-invalid'
+        """).fetchone()
+        self.assertIsNone(row["response_plan"])
+        self.assertEqual(
+            self.db.execute("SELECT COUNT(*) AS n FROM platform_delivery_outbox").fetchone()["n"],
+            0,
+        )
+
+    def test_response_plan_rejects_invalid_markup_and_feedback_action(self):
+        self.db.execute("""
+            INSERT INTO platform_message_queue(
+                platform_id, platform_queue_id, status, locked_by
+            ) VALUES('rubika', 'q-invalid-markup', 'processing', 'worker-1')
+        """)
+        self.db.commit()
+        with self.assertRaisesRegex(ValueError, "reply_markup"):
+            self.storage.persist_response_plan(
+                self.context, "q-invalid-markup", "worker-1",
+                [{"chat_id": "chat", "text": "hello", "reply_markup": object()}],
+                123.0,
+            )
+        with self.assertRaisesRegex(ValueError, "feedback_action"):
+            self.storage.persist_response_plan(
+                self.context, "q-invalid-markup", "worker-1",
+                [{"chat_id": "chat", "text": "hello"}], 123.0,
+                feedback_action="delete",
+            )

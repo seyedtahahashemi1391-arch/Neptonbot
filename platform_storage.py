@@ -6,6 +6,8 @@ reviewed, atomic queue/inbox/outbox migration is completed.
 """
 from __future__ import annotations
 
+import json
+import math
 import re
 import time
 from contextlib import contextmanager
@@ -189,6 +191,94 @@ def _platform_queue_id(value: str | int) -> str:
     if not normalized or len(normalized) > 512:
         raise ValueError("queue_id must contain 1..512 characters")
     return normalized
+
+
+def persist_platform_response_plan(
+    db: Any,
+    platform_id: str,
+    queue_id: str | int,
+    worker_id: str,
+    response_plan: Any,
+    lease_until: float,
+    history_user: str | None = None,
+    history_assistant: str | None = None,
+    clear_history: bool = False,
+    feedback_action: str | None = None,
+) -> bool:
+    """Atomically persist a worker-owned response plan and its outbox receipts."""
+    platform_id = _platform_id(platform_id)
+    queue_id = _platform_queue_id(queue_id)
+    if not isinstance(worker_id, str) or not worker_id or len(worker_id) > 256:
+        raise ValueError("worker_id must contain 1..256 characters")
+    if isinstance(lease_until, bool) or not isinstance(lease_until, (int, float)):
+        raise ValueError("lease_until must be a finite timestamp")
+    if not math.isfinite(float(lease_until)):
+        raise ValueError("lease_until must be a finite timestamp")
+    if isinstance(response_plan, (str, bytes)) or not isinstance(response_plan, (list, tuple)):
+        raise ValueError("response_plan must be a sequence of mappings")
+    if history_user is not None and not isinstance(history_user, str):
+        raise ValueError("history_user must be a string or None")
+    if history_assistant is not None and not isinstance(history_assistant, str):
+        raise ValueError("history_assistant must be a string or None")
+    if not isinstance(clear_history, bool):
+        raise ValueError("clear_history must be a boolean")
+    if feedback_action not in (None, "set", "clear"):
+        raise ValueError("feedback_action must be None, 'set', or 'clear'")
+
+    normalized: list[dict[str, Any]] = []
+    outbox_rows: list[tuple[str, str, str | None]] = []
+    for part in response_plan:
+        if not isinstance(part, dict):
+            raise ValueError("each response plan item must be a mapping")
+        chat_id = part.get("chat_id")
+        if isinstance(chat_id, bool) or not isinstance(chat_id, (str, int)) or not str(chat_id):
+            raise ValueError("response plan chat_id must be a non-empty string or integer")
+        message_text = part.get("text")
+        if not isinstance(message_text, str):
+            raise ValueError("response plan text must be a string")
+        item = dict(part)
+        normalized.append(item)
+        markup = item.get("reply_markup")
+        try:
+            markup_json = json.dumps(markup, ensure_ascii=False) if markup is not None else None
+        except (TypeError, ValueError) as exc:
+            raise ValueError("reply_markup must be JSON serializable") from exc
+        outbox_rows.append((str(chat_id), message_text, markup_json))
+
+    try:
+        serialized = json.dumps(normalized, ensure_ascii=False, separators=(",", ":"))
+    except (TypeError, ValueError) as exc:
+        raise ValueError("response_plan must be JSON serializable") from exc
+
+    now = time.time()
+    with platform_transaction(db):
+        changed = db.execute("""
+            UPDATE platform_message_queue
+            SET response_plan = ?, response_index = 0,
+                history_user = ?, history_assistant = ?, clear_history = ?,
+                feedback_action = ?, lease_until = ?
+            WHERE platform_id = ? AND platform_queue_id = ?
+              AND status = 'processing' AND locked_by = ?
+              AND response_plan IS NULL
+        """, (
+            serialized, history_user, history_assistant,
+            1 if clear_history else 0, feedback_action, float(lease_until),
+            platform_id, queue_id, worker_id,
+        )).rowcount
+        if changed != 1:
+            return False
+        for index, (chat_id, message_text, markup_json) in enumerate(outbox_rows):
+            db.execute("""
+                INSERT INTO platform_delivery_outbox(
+                    platform_id, platform_queue_id, response_index, platform_chat_id,
+                    message_text, reply_markup, status, attempts, created_at, updated_at
+                ) VALUES(?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?)
+                ON CONFLICT(platform_id, platform_queue_id, response_index) DO NOTHING
+            """, (
+                platform_id, queue_id, index, chat_id, message_text,
+                markup_json, now, now,
+            ))
+    return True
 
 
 def get_platform_delivery(

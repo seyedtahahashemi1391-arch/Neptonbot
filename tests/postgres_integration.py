@@ -524,6 +524,66 @@ class PostgreSQLIntegrationTests(unittest.TestCase):
             )
 
 
+    def test_platform_response_plan_adapter_atomic_on_postgres(self):
+        import json
+        from runtime_storage import PlatformInboxStorage, PlatformRuntimeContext
+
+        platform_id = f"plan{self.suffix[:8]}"
+        queue_id = f"q-{self.suffix}"
+        chat_id = self._chat_id("response-plan")
+        context = PlatformRuntimeContext(platform_id)
+        now = time.time()
+        with bot.db_connect() as db:
+            storage = PlatformInboxStorage(db)
+            db.execute("""
+                INSERT INTO platform_message_queue(
+                    platform_id, platform_queue_id, update_id, platform_chat_id,
+                    message_text, queued_at, attempts, status, retry_at,
+                    response_index, lease_until, locked_by, clear_history
+                ) VALUES(?, ?, NULL, ?, 'source', ?, 0, 'processing', 0, 0, ?, 'worker-1', 0)
+            """, (platform_id, queue_id, chat_id, now, now + 60))
+            db.commit()
+            plan = [
+                {"chat_id": chat_id, "text": "reply one", "reply_markup": {"keyboard": []}},
+                {"chat_id": chat_id, "text": "reply two"},
+            ]
+            self.assertTrue(storage.persist_response_plan(
+                context, queue_id, "worker-1", plan, now + 120,
+                history_user="question", history_assistant="answer",
+                feedback_action="set",
+            ))
+            queue = db.execute("""
+                SELECT response_plan, response_index, lease_until
+                FROM platform_message_queue
+                WHERE platform_id = ? AND platform_queue_id = ?
+            """, (platform_id, queue_id)).fetchone()
+            self.assertEqual(json.loads(queue["response_plan"]), plan)
+            self.assertEqual(queue["response_index"], 0)
+            self.assertEqual(queue["lease_until"], now + 120)
+            rows = db.execute("""
+                SELECT response_index, status, message_text
+                FROM platform_delivery_outbox
+                WHERE platform_id = ? AND platform_queue_id = ?
+                ORDER BY response_index
+            """, (platform_id, queue_id)).fetchall()
+            self.assertEqual(len(rows), 2)
+            self.assertEqual([row["status"] for row in rows], ["pending", "pending"])
+            self.assertEqual(rows[1]["message_text"], "reply two")
+            db.commit()
+            self.assertFalse(storage.persist_response_plan(
+                context, queue_id, "worker-1",
+                [{"chat_id": chat_id, "text": "replacement"}], now + 180,
+            ))
+            db.execute(
+                "DELETE FROM platform_delivery_outbox WHERE platform_id = ? AND platform_queue_id = ?",
+                (platform_id, queue_id),
+            )
+            db.execute(
+                "DELETE FROM platform_message_queue WHERE platform_id = ? AND platform_queue_id = ?",
+                (platform_id, queue_id),
+            )
+
+
     def test_platform_delivery_adapter_cas_and_uncertain_quarantine_on_postgres(self):
         from runtime_storage import PlatformInboxStorage, PlatformRuntimeContext
 

@@ -1115,6 +1115,8 @@ class DatabaseWorkflowTests(unittest.TestCase):
             history_user="سلام",
             history_assistant="سلام!",
         ))
+        self.assertTrue(bot.db_mark_delivery_sending(item["id"], 0))
+        self.assertTrue(bot.db_mark_delivery_sent(item["id"], 0))
         self.assertTrue(bot.db_advance_response(item["id"], "unit-test-worker", 0))
         self.assertTrue(bot.db_finish_message(item["id"], "unit-test-worker"))
 

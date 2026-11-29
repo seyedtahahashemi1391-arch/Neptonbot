@@ -537,12 +537,12 @@ class PostgreSQLIntegrationTests(unittest.TestCase):
             storage = PlatformInboxStorage(db)
             db.execute("""
                 INSERT INTO platform_message_queue(
-                    platform_id,platform_queue_id,platform_chat_id,message_text,
+                    platform_id,platform_queue_id,platform_chat_id,message_text,queued_at,
                     status,locked_by,response_plan,response_index,history_user,
                     history_assistant,feedback_action
-                ) VALUES(?, 'complete-1', ?, 'hello', 'processing', 'worker-1', ?, 1,
+                ) VALUES(?, 'complete-1', ?, 'hello', ?, 'processing', 'worker-1', ?, 1,
                          'question', 'answer', 'set')
-            """,(platform_id,chat_id,json.dumps([{"chat_id":chat_id,"text":"reply"}])))
+            """,(platform_id,chat_id,time.time(),json.dumps([{"chat_id":chat_id,"text":"reply"}])))
             db.execute("""
                 INSERT INTO platform_delivery_outbox(
                     platform_id,platform_queue_id,response_index,platform_chat_id,
@@ -558,9 +558,9 @@ class PostgreSQLIntegrationTests(unittest.TestCase):
             self.assertTrue(is_platform_feedback_pending(db,platform_id,chat_id))
             db.execute("""
                 INSERT INTO platform_message_queue(
-                    platform_id,platform_queue_id,platform_chat_id,status,locked_by
-                ) VALUES(?, 'retry-1', ?, 'processing','worker-1')
-            """,(platform_id,chat_id))
+                    platform_id,platform_queue_id,platform_chat_id,queued_at,status,locked_by
+                ) VALUES(?, 'retry-1', ?, ?, 'processing','worker-1')
+            """,(platform_id,chat_id,time.time()))
             db.commit()
             self.assertTrue(storage.retry_item(context,"retry-1","worker-1",time.time()+30,"retry"))
             moved_claim=storage.claim_next(context,"worker-2",time.time()+31)

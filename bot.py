@@ -3169,6 +3169,14 @@ def _process_claimed_item_impl(item, worker_id):
                     ) from exc
                 raise
             except Exception as exc:
+                # Log only the sanitized exception summary; never log chat IDs,
+                # message text, request payloads, or credentials.
+                logger.error(
+                    "Soroush sendMessage delivery outcome uncertain "
+                    "error_type=%s reason=%s",
+                    type(exc).__name__,
+                    str(exc)[:240],
+                )
                 db_mark_delivery_uncertain(
                     message_id, response_index,
                     f"{type(exc).__name__}: {exc}",

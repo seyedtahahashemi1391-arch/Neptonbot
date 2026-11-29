@@ -7,6 +7,7 @@ reviewed, atomic queue/inbox/outbox migration is completed.
 from __future__ import annotations
 
 import re
+import time
 from contextlib import contextmanager
 from typing import Any, Iterator
 
@@ -179,6 +180,81 @@ def set_platform_feedback_pending(
             DELETE FROM platform_feedback_pending
             WHERE platform_id = ? AND platform_chat_id = ?
         """, (platform_id, chat_id))
+
+
+def _platform_queue_id(value: str | int) -> str:
+    if isinstance(value, bool) or not isinstance(value, (str, int)):
+        raise ValueError("queue_id must be a string or integer")
+    normalized = str(value)
+    if not normalized or len(normalized) > 512:
+        raise ValueError("queue_id must contain 1..512 characters")
+    return normalized
+
+
+def get_platform_delivery(
+    db: Any, platform_id: str, queue_id: str | int, response_index: int
+) -> dict[str, Any] | None:
+    platform_id = _platform_id(platform_id)
+    queue_id = _platform_queue_id(queue_id)
+    if isinstance(response_index, bool) or not isinstance(response_index, int) or response_index < 0:
+        raise ValueError("response_index must be a non-negative integer")
+    row = db.execute("""
+        SELECT platform_queue_id, response_index, platform_chat_id, message_text,
+               reply_markup, status, attempts, created_at, updated_at, last_error
+        FROM platform_delivery_outbox
+        WHERE platform_id = ? AND platform_queue_id = ? AND response_index = ?
+    """, (platform_id, queue_id, response_index)).fetchone()
+    return dict(row) if row is not None else None
+
+
+def transition_platform_delivery(
+    db: Any,
+    platform_id: str,
+    queue_id: str | int,
+    response_index: int,
+    expected_status: str,
+    new_status: str,
+    reason: str | None = None,
+) -> bool:
+    """Compare-and-set one receipt; ambiguous outcomes are permanently quarantined."""
+    platform_id = _platform_id(platform_id)
+    queue_id = _platform_queue_id(queue_id)
+    if isinstance(response_index, bool) or not isinstance(response_index, int) or response_index < 0:
+        raise ValueError("response_index must be a non-negative integer")
+    allowed = {
+        ("pending", "sending"),
+        ("sending", "sent"),
+        ("sending", "pending"),  # only for a provider-confirmed definite rejection
+        ("sending", "uncertain"),
+    }
+    if (expected_status, new_status) not in allowed:
+        if expected_status == "uncertain":
+            raise ValueError("uncertain deliveries cannot transition to another status")
+        raise ValueError("unsupported delivery status transition")
+    if reason is not None and not isinstance(reason, str):
+        raise ValueError("reason must be a string or None")
+
+    now = time.time()
+    if new_status == "sent":
+        last_error = None
+    elif new_status == "pending":
+        last_error = (reason or "delivery was rejected and is safe to retry")[:500]
+    elif new_status == "uncertain":
+        last_error = (reason or "delivery outcome uncertain")[:500]
+    else:
+        last_error = None
+
+    attempts_sql = ", attempts = attempts + 1" if (expected_status, new_status) == ("pending", "sending") else ""
+    changed = db.execute(f"""
+        UPDATE platform_delivery_outbox
+        SET status = ?, updated_at = ?, last_error = ?{attempts_sql}
+        WHERE platform_id = ? AND platform_queue_id = ?
+          AND response_index = ? AND status = ?
+    """, (
+        new_status, now, last_error, platform_id, queue_id,
+        response_index, expected_status,
+    )).rowcount
+    return changed == 1
 
 
 def get_platform_history(

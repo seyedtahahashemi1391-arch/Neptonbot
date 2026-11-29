@@ -72,8 +72,7 @@ class SoroushPlusAdapterTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             adapter.send_message("55", "")
 
-        with self.assertRaises(AdapterError):
-            adapter.send_message("55", "hello")
+        self.assertFalse(adapter.send_message("55", "hello"))
 
     def test_register_commands_uses_provider_method(self):
         adapter, transport = self.make_adapter([{"ok": True}])

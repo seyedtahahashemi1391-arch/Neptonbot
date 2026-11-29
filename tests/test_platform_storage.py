@@ -296,3 +296,51 @@ class PlatformStorageTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+    def test_inbox_batch_enqueues_only_new_message_updates_atomically(self):
+        from platform_storage import initialize_platform_delivery_storage
+        initialize_platform_storage(self.db)
+        initialize_platform_delivery_storage(self.db)
+        self.db.commit()
+        inserted = persist_platform_inbox_batch(
+            self.db, "rubika",
+            [
+                ("msg-1", 10.0, "chat-A", "hello"),
+                ("event-2", 11.0),
+                ("msg-1", 12.0, "chat-A", "duplicate"),
+            ],
+            "opaque/messages/next", 13.0,
+        )
+        self.assertEqual(inserted, 2)
+        queue = self.db.execute("""
+            SELECT platform_queue_id, platform_chat_id, message_text, status
+            FROM platform_message_queue
+            WHERE platform_id='rubika'
+        """).fetchall()
+        self.assertEqual(len(queue), 1)
+        self.assertEqual(queue[0]["platform_queue_id"], "msg-1")
+        self.assertEqual(queue[0]["platform_chat_id"], "chat-A")
+        self.assertEqual(queue[0]["message_text"], "hello")
+        self.assertEqual(queue[0]["status"], "pending")
+
+    def test_inbox_message_queue_failure_rolls_back_dedup_and_cursor(self):
+        from platform_storage import initialize_platform_delivery_storage
+        initialize_platform_delivery_storage(self.db)
+        self.db.commit()
+        with self.assertRaises(ValueError):
+            persist_platform_inbox_batch(
+                self.db, "rubika",
+                [("valid-message", 10.0, "chat-A", "hello"),
+                 ("bad-message", 11.0, "chat-B", object())],
+                "must-not-advance", 12.0,
+            )
+        self.assertIsNone(get_platform_cursor(self.db, "rubika"))
+        self.assertEqual(self.db.execute("""
+            SELECT COUNT(*) AS n FROM platform_processed_updates
+            WHERE platform_id='rubika'
+        """).fetchone()["n"], 0)
+        self.assertEqual(self.db.execute("""
+            SELECT COUNT(*) AS n FROM platform_message_queue
+            WHERE platform_id='rubika'
+        """).fetchone()["n"], 0)

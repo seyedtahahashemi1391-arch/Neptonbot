@@ -1069,5 +1069,137 @@ class PostgreSQLIntegrationTests(unittest.TestCase):
             """)
 
 
+
+    def test_live_item_lifecycle_dual_write_on_postgres(self):
+        from platform_storage import (
+            initialize_platform_delivery_storage, initialize_platform_storage,
+            mirror_soroush_inbox_batch_in_transaction,
+        )
+        with bot.db_connect() as db:
+            initialize_platform_storage(db)
+            initialize_platform_delivery_storage(db)
+            db.commit()
+
+        def create_processing_item(suffix, worker_id):
+            update_id = int(time.time() * 1000) % 2000000000
+            chat_id = self._chat_id(suffix)
+            with bot.db_connect() as db:
+                db.execute("BEGIN")
+                db.execute(
+                    "INSERT INTO processed_updates(update_id,processed_at) VALUES(?,?)",
+                    (update_id, time.time()),
+                )
+                cur = db.execute("""
+                    INSERT INTO message_queue(update_id,chat_id,message_text,queued_at)
+                    VALUES(?,?,?,?) RETURNING id
+                """, (update_id, chat_id, "question", time.time()))
+                queue_id = cur.fetchone()["id"]
+                mirror_soroush_inbox_batch_in_transaction(
+                    db, [(update_id, time.time())],
+                    [(queue_id, update_id, chat_id, "question", time.time())],
+                    None, time.time(),
+                )
+                db.execute("""
+                    UPDATE message_queue SET status='processing', locked_by=?
+                    WHERE id=?
+                """, (worker_id, queue_id))
+                db.execute("""
+                    UPDATE platform_message_queue SET status='processing', locked_by=?
+                    WHERE platform_id='soroush' AND platform_queue_id=?
+                """, (worker_id, str(queue_id)))
+                db.commit()
+            return queue_id, update_id, chat_id
+
+        complete_worker = "pg-complete-worker"
+        complete_id, complete_update, complete_chat = create_processing_item(
+            "lifecycle-complete", complete_worker
+        )
+        self.assertTrue(bot.db_prepare_response_plan(
+            complete_id, complete_worker,
+            [{"chat_id": complete_chat, "text": "answer"}],
+            history_user="question", history_assistant="answer",
+            feedback_action="set",
+        ))
+        self.assertTrue(bot.db_mark_delivery_sending(complete_id, 0))
+        self.assertTrue(bot.db_mark_delivery_sent(complete_id, 0))
+        self.assertTrue(bot.db_advance_response(complete_id, complete_worker, 0))
+        self.assertTrue(bot.db_finish_message(complete_id, complete_worker))
+
+        retry_worker = "pg-retry-worker"
+        retry_id, retry_update, retry_chat = create_processing_item(
+            "lifecycle-retry", retry_worker
+        )
+        self.assertTrue(bot.db_retry_message(
+            retry_id, retry_worker, 2, "temporary", retry_after=1
+        ))
+        with bot.db_connect() as db:
+            retry_shadow = db.execute("""
+                SELECT status, attempts, last_error, locked_by
+                FROM platform_message_queue
+                WHERE platform_id='soroush' AND platform_queue_id=?
+            """, (str(retry_id),)).fetchone()
+            self.assertEqual(
+                (retry_shadow["status"], retry_shadow["attempts"],
+                 retry_shadow["last_error"], retry_shadow["locked_by"]),
+                ("pending", 2, "temporary", None),
+            )
+
+        dead_worker = "pg-dead-worker"
+        dead_id, dead_update, dead_chat = create_processing_item(
+            "lifecycle-dead", dead_worker
+        )
+        self.assertIsNotNone(bot.db_dead_letter(dead_id, dead_worker, "permanent failure"))
+        with bot.db_connect() as db:
+            legacy_dead = db.execute(
+                "SELECT id, status FROM dead_letters WHERE original_queue_id=?",
+                (dead_id,),
+            ).fetchone()
+            shadow_dead = db.execute("""
+                SELECT platform_dead_letter_id, status
+                FROM platform_dead_letters
+                WHERE platform_id='soroush' AND original_platform_queue_id=?
+            """, (str(dead_id),)).fetchone()
+            self.assertEqual(
+                (str(legacy_dead["id"]), legacy_dead["status"]),
+                (shadow_dead["platform_dead_letter_id"], shadow_dead["status"]),
+            )
+
+            db.execute("DELETE FROM platform_conversation_history WHERE platform_id='soroush' AND platform_chat_id=?", (complete_chat,))
+            db.execute("DELETE FROM conversation_history WHERE chat_id=?", (complete_chat,))
+            db.execute("DELETE FROM platform_feedback_pending WHERE platform_id='soroush' AND platform_chat_id=?", (complete_chat,))
+            db.execute("DELETE FROM feedback_pending WHERE chat_id=?", (complete_chat,))
+            db.execute("DELETE FROM platform_delivery_outbox WHERE platform_id='soroush' AND platform_queue_id=?", (str(complete_id),))
+            db.execute("DELETE FROM delivery_outbox WHERE queue_id=?", (complete_id,))
+            db.execute("DELETE FROM platform_message_queue WHERE platform_id='soroush' AND platform_queue_id IN (?, ?)", (str(retry_id), str(dead_id)))
+            db.execute("DELETE FROM message_queue WHERE id IN (?, ?)", (retry_id, dead_id))
+            db.execute("DELETE FROM platform_dead_letters WHERE platform_id='soroush' AND platform_dead_letter_id=?", (str(legacy_dead["id"]),))
+            db.execute("DELETE FROM dead_letters WHERE id=?", (legacy_dead["id"],))
+            for update_id in (complete_update, retry_update, dead_update):
+                db.execute("DELETE FROM platform_processed_updates WHERE platform_id='soroush' AND update_id=?", (str(update_id),))
+                db.execute("DELETE FROM processed_updates WHERE update_id=?", (update_id,))
+            db.execute("""
+                DELETE FROM platform_message_queue
+                WHERE platform_id='soroush'
+                  AND platform_queue_id NOT IN (SELECT CAST(id AS TEXT) FROM message_queue)
+            """)
+            db.execute("""
+                DELETE FROM platform_delivery_outbox
+                WHERE platform_id='soroush'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM delivery_outbox l
+                      WHERE CAST(l.queue_id AS TEXT)=platform_delivery_outbox.platform_queue_id
+                        AND l.response_index=platform_delivery_outbox.response_index
+                  )
+            """)
+            db.execute("""
+                DELETE FROM platform_dead_letters
+                WHERE platform_id='soroush'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM dead_letters l
+                      WHERE CAST(l.id AS TEXT)=platform_dead_letters.platform_dead_letter_id
+                  )
+            """)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -93,7 +93,8 @@ def initialize_platform_storage(db: Any) -> None:
         SELECT 'soroush', value, 0
         FROM bot_state
         WHERE key = 'polling_offset' AND value IS NOT NULL
-        ON CONFLICT(platform_id) DO NOTHING
+        ON CONFLICT(platform_id) DO UPDATE SET
+            cursor = excluded.cursor
     """)
     db.execute("""
         INSERT INTO platform_processed_updates(platform_id, update_id, processed_at)

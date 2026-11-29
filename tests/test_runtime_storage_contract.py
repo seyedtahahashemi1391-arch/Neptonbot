@@ -733,3 +733,26 @@ class PlatformInboxAdapterTests(unittest.TestCase):
         ))
         with self.assertRaises(ValueError):
             self.storage.advance_response(self.context,"q-advance-scope","worker-1",True)
+
+
+    def test_adapter_enqueues_platform_message_updates(self):
+        from platform_storage import get_platform_cursor
+        self.storage.persist_inbox_batch(
+            self.context,
+            [
+                {"update_id":"message-1","processed_at":10.0,
+                 "chat_id":"chat-1","message_text":"hello"},
+                {"update_id":"event-2","processed_at":11.0},
+            ],
+            "provider-cursor-3",
+        )
+        row=self.db.execute("""
+            SELECT platform_queue_id,platform_chat_id,message_text,status
+            FROM platform_message_queue
+            WHERE platform_id='rubika'
+        """).fetchone()
+        self.assertEqual(
+            (row["platform_queue_id"],row["platform_chat_id"],row["message_text"],row["status"]),
+            ("message-1","chat-1","hello","pending"),
+        )
+        self.assertEqual(get_platform_cursor(self.db,"rubika"),"provider-cursor-3")

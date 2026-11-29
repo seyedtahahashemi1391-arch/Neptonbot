@@ -718,31 +718,66 @@ def is_platform_feedback_pending(
 def persist_platform_inbox_batch(
     db: Any,
     platform_id: str,
-    updates: list[tuple[str | int, float]],
+    updates: list[tuple[Any, ...]],
     next_cursor: str | None,
     updated_at: float,
 ) -> int:
-    """Atomically persist a fetched batch's deduplication IDs and next cursor.
+    """Atomically deduplicate updates, enqueue message updates, and advance cursor.
 
-    The caller must hold the platform polling lease so only one poller advances
-    a platform cursor at a time. Duplicate update IDs are harmless. If any row
-    is invalid or any write fails, every insert and the cursor update roll back.
-    Returns the number of newly recorded update IDs.
+    Each update is either (update_id, processed_at) for a non-message event or
+    (update_id, processed_at, chat_id, message_text) for a message. The caller
+    must hold the platform polling lease. A failed queue insert rolls back both
+    the deduplication marker and cursor advancement.
     """
     platform_id = _platform_id(platform_id)
     if not isinstance(updates, list):
         raise ValueError("updates must be a list")
     if next_cursor is not None and (not isinstance(next_cursor, str) or not next_cursor):
         raise ValueError("cursor must be a non-empty opaque string or None")
+    if isinstance(updated_at, bool) or not isinstance(updated_at, (int, float)) or not math.isfinite(float(updated_at)):
+        raise ValueError("updated_at must be a finite timestamp")
+
+    normalized: list[tuple[str | int, float, str | None, str | None]] = []
+    for item in updates:
+        if not isinstance(item, (tuple, list)) or len(item) not in (2, 4):
+            raise ValueError("each update must contain 2 or 4 fields")
+        update_id, processed_at = item[0], item[1]
+        if isinstance(update_id, bool) or not isinstance(update_id, (str, int)) or (not update_id and update_id != 0):
+            raise ValueError("update_id must be a non-empty string or integer")
+        if isinstance(processed_at, bool) or not isinstance(processed_at, (int, float)) or not math.isfinite(float(processed_at)):
+            raise ValueError("processed_at must be a finite timestamp")
+        chat_id = None
+        message_text = None
+        if len(item) == 4:
+            chat_id, message_text = item[2], item[3]
+            if chat_id is None or message_text is None:
+                if chat_id is not None or message_text is not None:
+                    raise ValueError("chat_id and message_text must be provided together")
+            else:
+                chat_id = _chat_id(chat_id)
+                if not isinstance(message_text, str):
+                    raise ValueError("message_text must be a string")
+                _platform_queue_id(update_id)
+        normalized.append((update_id, float(processed_at), chat_id, message_text))
 
     inserted = 0
     with platform_transaction(db):
-        for update_id, processed_at in updates:
-            if mark_platform_update_processed(
-                db, platform_id, update_id, processed_at
-            ):
+        for update_id, processed_at, chat_id, message_text in normalized:
+            if mark_platform_update_processed(db, platform_id, update_id, processed_at):
                 inserted += 1
-        set_platform_cursor(db, platform_id, next_cursor, updated_at)
+                if chat_id is not None:
+                    db.execute("""
+                        INSERT INTO platform_message_queue(
+                            platform_id, platform_queue_id, update_id,
+                            platform_chat_id, message_text, queued_at, attempts,
+                            status, retry_at, response_index, lease_until, clear_history
+                        ) VALUES(?, ?, ?, ?, ?, ?, 0, 'pending', 0, 0, 0, 0)
+                        ON CONFLICT(platform_id, platform_queue_id) DO NOTHING
+                    """, (
+                        platform_id, str(update_id), str(update_id), chat_id,
+                        message_text, processed_at,
+                    ))
+        set_platform_cursor(db, platform_id, next_cursor, float(updated_at))
     return inserted
 
 

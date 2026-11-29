@@ -335,6 +335,39 @@ class PostgreSQLIntegrationTests(unittest.TestCase):
             db.execute("DELETE FROM platform_polling_state WHERE platform_id = ?", (platform_id,))
 
 
+
+    def test_platform_inbox_batch_enqueues_messages_on_postgres(self):
+        from platform_storage import get_platform_cursor, initialize_platform_delivery_storage, persist_platform_inbox_batch
+
+        platform_id = f"inq{self.suffix[:8]}"
+        with bot.db_connect() as db:
+            initialize_platform_delivery_storage(db)
+            db.commit()
+            inserted = persist_platform_inbox_batch(
+                db, platform_id,
+                [("msg-1", 10.0, self._chat_id("inbox-a"), "hello"),
+                 ("event-2", 11.0)],
+                "provider/messages/cursor", 12.0,
+            )
+            self.assertEqual(inserted, 2)
+            self.assertEqual(get_platform_cursor(db, platform_id), "provider/messages/cursor")
+            row = db.execute("""
+                SELECT platform_queue_id, message_text, status
+                FROM platform_message_queue
+                WHERE platform_id = ? AND platform_queue_id = 'msg-1'
+            """, (platform_id,)).fetchone()
+            self.assertEqual((row["platform_queue_id"], row["message_text"], row["status"]), ("msg-1", "hello", "pending"))
+            with self.assertRaises(ValueError):
+                persist_platform_inbox_batch(
+                    db, platform_id, [("bad", 13.0, "chat", object())],
+                    "must-not-advance", 14.0,
+                )
+            self.assertEqual(get_platform_cursor(db, platform_id), "provider/messages/cursor")
+            db.execute("DELETE FROM platform_message_queue WHERE platform_id = ?", (platform_id,))
+            db.execute("DELETE FROM platform_processed_updates WHERE platform_id = ?", (platform_id,))
+            db.execute("DELETE FROM platform_polling_state WHERE platform_id = ?", (platform_id,))
+
+
     def test_platform_inbox_batch_is_atomic_on_postgres(self):
         from platform_storage import (
             get_platform_cursor,

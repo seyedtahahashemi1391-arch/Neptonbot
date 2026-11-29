@@ -157,7 +157,7 @@ class PlatformInboxStorage:
         if isinstance(updates, (str, bytes)) or not isinstance(updates, Sequence):
             raise ValueError("updates must be a sequence of mappings")
 
-        normalized: list[tuple[str | int, float]] = []
+        normalized: list[tuple[Any, ...]] = []
         for item in updates:
             if not isinstance(item, Mapping):
                 raise ValueError("each update must be a mapping")
@@ -171,7 +171,18 @@ class PlatformInboxStorage:
                 raise ValueError("processed_at must be numeric")
             if not math.isfinite(float(processed_at)):
                 raise ValueError("processed_at must be finite")
-            normalized.append((update_id, float(processed_at)))
+            chat_id = item.get("chat_id")
+            message_text = item.get("message_text")
+            if (chat_id is None) != (message_text is None):
+                raise ValueError("chat_id and message_text must be provided together")
+            if chat_id is None:
+                normalized.append((update_id, float(processed_at)))
+            else:
+                if isinstance(chat_id, bool) or not isinstance(chat_id, (str, int)) or not str(chat_id):
+                    raise ValueError("chat_id must be a non-empty string or integer")
+                if not isinstance(message_text, str):
+                    raise ValueError("message_text must be a string")
+                normalized.append((update_id, float(processed_at), str(chat_id), message_text))
 
         persist_platform_inbox_batch(
             self._db,

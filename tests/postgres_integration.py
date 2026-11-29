@@ -524,6 +524,46 @@ class PostgreSQLIntegrationTests(unittest.TestCase):
             )
 
 
+    def test_platform_claim_next_preserves_chat_order_on_postgres(self):
+        from runtime_storage import PlatformInboxStorage, PlatformRuntimeContext
+
+        platform_id = f"claim{self.suffix[:7]}"
+        context = PlatformRuntimeContext(platform_id)
+        now = time.time()
+        chat_a = self._chat_id("claim-fifo-a")
+        chat_b = self._chat_id("claim-fifo-b")
+        with bot.db_connect() as db:
+            storage = PlatformInboxStorage(db)
+            db.executemany("""
+                INSERT INTO platform_message_queue(
+                    platform_id, platform_queue_id, update_id, platform_chat_id,
+                    message_text, queued_at, attempts, status, retry_at,
+                    response_index, lease_until, locked_by, clear_history
+                ) VALUES(?, ?, NULL, ?, 'source', ?, 0, 'pending', 0, 0, 0, NULL, 0)
+            """, [
+                (platform_id, "10", chat_a, now, ),
+                (platform_id, "2", chat_a, now, ),
+                (platform_id, "3", chat_b, now + 1, ),
+            ])
+            db.commit()
+            first = storage.claim_next(context, "worker-1", now + 2)
+            self.assertEqual(first["platform_queue_id"], "2")
+            second = storage.claim_next(context, "worker-2", now + 3)
+            self.assertEqual(second["platform_queue_id"], "3")
+            third = storage.claim_next(context, "worker-3", now + 4)
+            self.assertIsNone(third)
+            db.execute("""
+                DELETE FROM platform_message_queue
+                WHERE platform_id = ? AND platform_queue_id = '2'
+            """, (platform_id,))
+            db.commit()
+            fourth = storage.claim_next(context, "worker-4", now + 5)
+            self.assertEqual(fourth["platform_queue_id"], "10")
+            db.execute("""
+                DELETE FROM platform_message_queue WHERE platform_id = ?
+            """, (platform_id,))
+
+
     def test_platform_claim_renewal_adapter_on_postgres(self):
         from runtime_storage import PlatformInboxStorage, PlatformRuntimeContext
 

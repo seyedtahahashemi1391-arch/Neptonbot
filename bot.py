@@ -626,6 +626,11 @@ def init_database():
                 CREATE INDEX IF NOT EXISTS idx_dead_letters_status_failed
                 ON dead_letters(status, failed_at DESC)
             """)
+            # Initialize platform-scoped shadow delivery tables after legacy schemas.
+            # Live workers continue using legacy tables until a separate cutover.
+            from platform_storage import initialize_platform_delivery_storage
+            initialize_platform_delivery_storage(db)
+
             if not USE_POSTGRES:
                 db.execute("PRAGMA user_version = 6")
 

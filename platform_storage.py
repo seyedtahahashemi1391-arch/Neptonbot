@@ -781,6 +781,74 @@ def persist_platform_inbox_batch(
     return inserted
 
 
+
+def mirror_soroush_inbox_batch_in_transaction(
+    db: Any,
+    processed_updates: list[tuple[str | int, float]],
+    queued_messages: list[tuple[int, str | int | None, str | int, str, float]],
+    next_cursor: str | None,
+    updated_at: float,
+) -> None:
+    """Mirror already-written legacy inbox rows into shadow tables.
+
+    The caller MUST have an active transaction that already contains the
+    corresponding legacy processed_updates, message_queue and bot_state writes.
+    This function deliberately does not begin, commit, or roll back a
+    transaction. It preserves legacy message_queue IDs as platform queue IDs,
+    making parity checks deterministic. Any exception must abort the caller's
+    entire transaction.
+    """
+    if not getattr(db, "in_transaction", False):
+        raise RuntimeError("legacy/platform inbox mirroring requires caller transaction")
+    if not isinstance(processed_updates, list) or not isinstance(queued_messages, list):
+        raise ValueError("processed_updates and queued_messages must be lists")
+    if next_cursor is not None and (not isinstance(next_cursor, str) or not next_cursor):
+        raise ValueError("next_cursor must be a non-empty string or None")
+    if isinstance(updated_at, bool) or not isinstance(updated_at, (int, float)) or not math.isfinite(float(updated_at)):
+        raise ValueError("updated_at must be a finite timestamp")
+
+    normalized_processed: list[tuple[str, float]] = []
+    for update_id, processed_at in processed_updates:
+        if isinstance(update_id, bool) or not isinstance(update_id, (str, int)) or not str(update_id):
+            raise ValueError("processed update ID must be a non-empty string or integer")
+        if isinstance(processed_at, bool) or not isinstance(processed_at, (int, float)) or not math.isfinite(float(processed_at)):
+            raise ValueError("processed_at must be finite")
+        normalized_processed.append((str(update_id), float(processed_at)))
+
+    normalized_queue: list[tuple[str, str, str, str, float]] = []
+    for queue_id, update_id, chat_id, message_text, queued_at in queued_messages:
+        if isinstance(queue_id, bool) or not isinstance(queue_id, int) or queue_id <= 0:
+            raise ValueError("legacy queue_id must be a positive integer")
+        if update_id is not None and (isinstance(update_id, bool) or not isinstance(update_id, (str, int))):
+            raise ValueError("update_id must be a string, integer, or None")
+        if not isinstance(message_text, str):
+            raise ValueError("message_text must be a string")
+        if isinstance(queued_at, bool) or not isinstance(queued_at, (int, float)) or not math.isfinite(float(queued_at)):
+            raise ValueError("queued_at must be finite")
+        normalized_queue.append((str(queue_id), str(update_id) if update_id is not None else None,
+                                 _chat_id(chat_id), message_text, float(queued_at)))
+
+    for update_id, processed_at in normalized_processed:
+        db.execute("""
+            INSERT INTO platform_processed_updates(platform_id, update_id, processed_at)
+            VALUES('soroush', ?, ?)
+            ON CONFLICT(platform_id, update_id) DO NOTHING
+        """, (update_id, processed_at))
+
+    for queue_id, update_id, chat_id, message_text, queued_at in normalized_queue:
+        db.execute("""
+            INSERT INTO platform_message_queue(
+                platform_id, platform_queue_id, update_id, platform_chat_id,
+                message_text, queued_at, attempts, status, retry_at,
+                response_index, lease_until, clear_history
+            ) VALUES('soroush', ?, ?, ?, ?, ?, 0, 'pending', 0, 0, 0, 0)
+            ON CONFLICT(platform_id, platform_queue_id) DO NOTHING
+        """, (queue_id, update_id, chat_id, message_text, queued_at))
+
+    set_platform_cursor(db, "soroush", next_cursor, float(updated_at))
+
+
+
 def initialize_platform_delivery_storage(db: Any) -> None:
     """Create and refresh Soroush shadow copies of durable queue/delivery state."""
     db.execute("""

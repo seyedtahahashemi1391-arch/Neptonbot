@@ -347,8 +347,7 @@ class PostgreSQLIntegrationTests(unittest.TestCase):
                 db, platform_id,
                 [("msg-1", 10.0, self._chat_id("inbox-a"), "hello"),
                  ("event-2", 11.0)],
-                "provider/messages/cursor", 12.0,
-            )
+                "provider/messages/cursor", 12.0,            )
             self.assertEqual(inserted, 2)
             self.assertEqual(get_platform_cursor(db, platform_id), "provider/messages/cursor")
             row = db.execute("""
@@ -367,6 +366,48 @@ class PostgreSQLIntegrationTests(unittest.TestCase):
             db.execute("DELETE FROM platform_processed_updates WHERE platform_id = ?", (platform_id,))
             db.execute("DELETE FROM platform_polling_state WHERE platform_id = ?", (platform_id,))
 
+
+
+    def test_legacy_platform_inbox_mirror_is_atomic_on_postgres(self):
+        from platform_storage import (
+            get_platform_cursor, initialize_platform_delivery_storage,
+            initialize_platform_storage, mirror_soroush_inbox_batch_in_transaction,
+        )
+        with bot.db_connect() as db:
+            initialize_platform_storage(db)
+            initialize_platform_delivery_storage(db)
+            db.commit()
+            db.execute("BEGIN")
+            update_id = int(time.time() * 1000) % 2000000000
+            db.execute("INSERT INTO processed_updates(update_id,processed_at) VALUES(?,?)",(update_id,10.0))
+            cur=db.execute("""
+                INSERT INTO message_queue(update_id,chat_id,message_text,queued_at)
+                VALUES(?,?,?,?) RETURNING id
+            """,(update_id,self._chat_id("dual-write"),"hello",10.0))
+            queue_id=cur.fetchone()["id"]
+            db.execute("""
+                INSERT INTO bot_state(key,value) VALUES('polling_offset',?)
+                ON CONFLICT(key) DO UPDATE SET value=excluded.value
+            """,(str(update_id+1),))
+            mirror_soroush_inbox_batch_in_transaction(
+                db, [(update_id,10.0)],
+                [(queue_id,update_id,self._chat_id("dual-write"),"hello",10.0)],
+                str(update_id+1), 11.0,
+            )
+            db.commit()
+            row=db.execute("""
+                SELECT platform_queue_id,update_id,message_text
+                FROM platform_message_queue
+                WHERE platform_id='soroush' AND platform_queue_id=?
+            """,(str(queue_id),)).fetchone()
+            self.assertEqual((row["platform_queue_id"],row["update_id"],row["message_text"]),
+                             (str(queue_id),str(update_id),"hello"))
+            self.assertEqual(get_platform_cursor(db,"soroush"),str(update_id+1))
+            db.execute("DELETE FROM platform_message_queue WHERE platform_id='soroush' AND platform_queue_id=?",(str(queue_id),))
+            db.execute("DELETE FROM platform_processed_updates WHERE platform_id='soroush' AND update_id=?",(str(update_id),))
+            db.execute("DELETE FROM message_queue WHERE id=?",(queue_id,))
+            db.execute("DELETE FROM processed_updates WHERE update_id=?",(update_id,))
+            db.execute("DELETE FROM bot_state WHERE key='polling_offset' AND value=?",(str(update_id+1),))
 
     def test_platform_inbox_batch_is_atomic_on_postgres(self):
         from platform_storage import (

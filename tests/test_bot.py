@@ -315,7 +315,8 @@ class ParsingTests(unittest.TestCase):
                 bot, "db_get_offset",
                 side_effect=[bot.sqlite3.OperationalError("db offline"), 42],
             ) as get_offset, patch.object(
-                bot, "soroush_request", return_value={"ok": True, "result":[]}
+                bot.SoroushPlusAdapter, "fetch_raw_updates",
+                return_value={"ok": True, "result":[]}
             ), patch.object(bot, "has_update_container", return_value=True), patch.object(
                 bot, "extract_updates", return_value=[]
             ), patch.object(event, "wait", side_effect=stop_after_empty_poll):
@@ -456,7 +457,8 @@ class ParsingTests(unittest.TestCase):
 
         try:
             with patch.object(bot, "db_get_offset", return_value=None), patch.object(
-                bot, "soroush_request", side_effect=lose_lease_during_request
+                bot.SoroushPlusAdapter, "fetch_raw_updates",
+                side_effect=lose_lease_during_request
             ) as request, patch.object(
                 bot, "db_enqueue_updates"
             ) as enqueue:
@@ -699,7 +701,7 @@ class DatabaseWorkflowTests(unittest.TestCase):
 
         try:
             with patch.object(bot, "db_get_offset", return_value=77), patch.object(
-                bot, "soroush_request",
+                bot.SoroushPlusAdapter, "fetch_raw_updates",
                 side_effect=[
                     bot.TransientAPIError("simulated network partition"),
                     {"ok": True, "result": []},
@@ -711,8 +713,8 @@ class DatabaseWorkflowTests(unittest.TestCase):
             ):
                 bot.polling_loop()
             self.assertEqual(request.call_count, 2)
-            self.assertEqual(request.call_args_list[0].args[1], {"offset": 77})
-            self.assertEqual(request.call_args_list[1].args[1], {"offset": 77})
+            self.assertEqual(request.call_args_list[0].args[0], 77)
+            self.assertEqual(request.call_args_list[1].args[0], 77)
         finally:
             event.clear()
             bot._runtime_lease_lost.clear()

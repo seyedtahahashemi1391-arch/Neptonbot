@@ -524,8 +524,8 @@ def complete_platform_item(
                 ) VALUES(?, ?, ?, ?, ?, ?)
                 ON CONFLICT(platform_id, entry_id) DO NOTHING
             """, (
-                (platform_id, chat_id, f"queue:{queue_id}:user", "user", row["history_user"], now),
-                (platform_id, chat_id, f"queue:{queue_id}:assistant", "assistant", row["history_assistant"], now),
+                (platform_id, chat_id, f"queue:{queue_id}:0-user", "user", row["history_user"], now),
+                (platform_id, chat_id, f"queue:{queue_id}:1-assistant", "assistant", row["history_assistant"], now),
             ))
             db.execute("""
                 DELETE FROM platform_conversation_history

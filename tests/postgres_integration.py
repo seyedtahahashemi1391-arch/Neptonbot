@@ -528,6 +528,7 @@ class PostgreSQLIntegrationTests(unittest.TestCase):
     def test_platform_item_lifecycle_on_postgres(self):
         import json
         from runtime_storage import PlatformInboxStorage, PlatformRuntimeContext
+        from platform_storage import is_platform_feedback_pending
 
         platform_id = f"life{self.suffix[:7]}"
         context = PlatformRuntimeContext(platform_id)
@@ -554,7 +555,7 @@ class PostgreSQLIntegrationTests(unittest.TestCase):
                 {"role":"user","content":"question"},
                 {"role":"assistant","content":"answer"},
             ])
-            self.assertTrue(bot.is_platform_feedback_pending(db,platform_id,chat_id))
+            self.assertTrue(is_platform_feedback_pending(db,platform_id,chat_id))
             db.execute("""
                 INSERT INTO platform_message_queue(
                     platform_id,platform_queue_id,platform_chat_id,status,locked_by

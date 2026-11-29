@@ -32,7 +32,7 @@ class NormalizedMessage:
 @dataclass(frozen=True)
 class UpdateBatch:
     messages: tuple[NormalizedMessage, ...]
-    next_offset: int | None
+    next_offset: int | str | None
 
 
 class PlatformAdapter(Protocol):
@@ -41,8 +41,8 @@ class PlatformAdapter(Protocol):
     platform_id: str
     capabilities: AdapterCapabilities
 
-    def fetch_raw_updates(self, offset: int | None = None) -> Any: ...
-    def fetch_updates(self, offset: int | None = None) -> UpdateBatch: ...
+    def fetch_raw_updates(self, offset: int | str | None = None) -> Any: ...
+    def fetch_updates(self, offset: int | str | None = None) -> UpdateBatch: ...
     def send_message(self, chat_id: str, text: str, reply_markup: Any = None) -> bool: ...
     def register_commands(self, commands: Sequence[Mapping[str, str]]) -> bool: ...
 
@@ -182,3 +182,140 @@ class SoroushPlusAdapter:
     def register_commands(self, commands: Sequence[Mapping[str, str]]) -> bool:
         result = self._request("setMyCommands", {"commands": list(commands)})
         return bool(self._is_success(result))
+
+
+
+def platform_scoped_key(platform_id: str, raw_key: str) -> str:
+    """Build an unambiguous platform-scoped key for chats, cursors, or dedupe IDs."""
+    if not isinstance(platform_id, str) or not platform_id.strip():
+        raise ValueError("platform_id must be a non-empty string")
+    if not isinstance(raw_key, str) or not raw_key:
+        raise ValueError("raw_key must be a non-empty string")
+    platform = platform_id.strip().lower()
+    return f"{len(platform)}:{platform}:{raw_key}"
+
+
+def validate_adapter(adapter: Any) -> None:
+    """Fail fast when an adapter does not satisfy the shared runtime contract."""
+    platform_id = getattr(adapter, "platform_id", None)
+    capabilities = getattr(adapter, "capabilities", None)
+    if not isinstance(platform_id, str) or not platform_id.strip():
+        raise AdapterError("Adapter platform_id must be a non-empty string")
+    if not isinstance(capabilities, AdapterCapabilities):
+        raise AdapterError("Adapter capabilities must be AdapterCapabilities")
+    for method_name in ("fetch_raw_updates", "fetch_updates", "send_message", "register_commands"):
+        if not callable(getattr(adapter, method_name, None)):
+            raise AdapterError(f"Adapter is missing required method: {method_name}")
+
+
+class RubikaAdapter:
+    """Rubika Bot API v3 adapter.
+
+    The transport is injected as request(method, payload), and the caller must
+    provide an API-specific success predicate. No retries are performed here:
+    transport exceptions and ambiguous send outcomes remain the core's concern.
+    """
+
+    platform_id = "rubika"
+    capabilities = AdapterCapabilities(
+        supports_polling=True,
+        supports_commands=True,
+        supports_reply_markup=True,
+        supports_message_editing=False,
+    )
+
+    def __init__(
+        self,
+        request: Callable[[str, Mapping[str, Any]], Any],
+        is_success: Callable[[Any], bool],
+        limit: int = 100,
+    ) -> None:
+        if not callable(request) or not callable(is_success):
+            raise TypeError("request and is_success must be callable")
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 100:
+            raise ValueError("limit must be an integer between 1 and 100")
+        self._request = request
+        self._is_success = is_success
+        self._limit = limit
+
+    @staticmethod
+    def _data(response: Any) -> Mapping[str, Any]:
+        if not isinstance(response, Mapping):
+            raise AdapterError("Rubika returned a non-object response")
+        for key in ("data", "result"):
+            nested = response.get(key)
+            if isinstance(nested, Mapping):
+                return nested
+        return response
+
+    def fetch_raw_updates(self, offset: int | str | None = None) -> Any:
+        payload: dict[str, Any] = {"limit": self._limit}
+        if offset is not None:
+            if not isinstance(offset, str) or not offset:
+                raise ValueError("Rubika offset_id must be a non-empty string")
+            payload["offset_id"] = offset
+        return self._request("getUpdates", payload)
+
+    @staticmethod
+    def _normalize_update(update: Mapping[str, Any]) -> NormalizedMessage | None:
+        envelope = update.get("update")
+        if isinstance(envelope, Mapping):
+            update = envelope
+        message = update.get("new_message")
+        if not isinstance(message, Mapping):
+            return None
+        text = message.get("text")
+        chat_id = update.get("chat_id") or message.get("chat_id")
+        if not isinstance(text, str) or not chat_id:
+            return None
+        message_id = message.get("message_id")
+        if message_id is None:
+            message_id = update.get("update_id")
+        return NormalizedMessage(
+            platform=RubikaAdapter.platform_id,
+            update_id=str(message_id) if message_id is not None else None,
+            chat_id=str(chat_id),
+            text=text,
+        )
+
+    def fetch_updates(self, offset: int | str | None = None) -> UpdateBatch:
+        response = self.fetch_raw_updates(offset)
+        if not self._is_success(response):
+            raise AdapterError("Rubika getUpdates did not return a confirmed success")
+        data = self._data(response)
+        updates = data.get("updates")
+        next_offset = data.get("next_offset_id")
+        if not isinstance(updates, list):
+            raise AdapterError("Rubika getUpdates response has no updates list")
+        if next_offset is not None and (not isinstance(next_offset, str) or not next_offset):
+            raise AdapterError("Rubika next_offset_id must be a non-empty string")
+        normalized = tuple(
+            message
+            for update in updates
+            if isinstance(update, Mapping)
+            and (message := self._normalize_update(update)) is not None
+        )
+        return UpdateBatch(messages=normalized, next_offset=next_offset)
+
+    def send_message(self, chat_id: str, text: str, reply_markup: Any = None) -> bool:
+        if not isinstance(chat_id, str) or not chat_id:
+            raise ValueError("chat_id must be a non-empty string")
+        if not isinstance(text, str) or not text:
+            raise ValueError("Refusing to send an empty message")
+        payload: dict[str, Any] = {"chat_id": chat_id, "text": text}
+        if reply_markup is not None:
+            if not isinstance(reply_markup, Mapping):
+                raise ValueError("Rubika reply_markup must use native Bot API fields")
+            allowed = {"inline_keypad", "chat_keypad", "chat_keypad_type", "reply_to_message_id"}
+            if not set(reply_markup).issubset(allowed):
+                raise ValueError("Unsupported Rubika reply_markup field")
+            payload.update(reply_markup)
+        response = self._request("sendMessage", payload)
+        if not self._is_success(response):
+            return False
+        message_id = self._data(response).get("message_id")
+        return isinstance(message_id, str) and bool(message_id)
+
+    def register_commands(self, commands: Sequence[Mapping[str, str]]) -> bool:
+        response = self._request("setCommands", {"bot_commands": [dict(item) for item in commands]})
+        return bool(self._is_success(response))

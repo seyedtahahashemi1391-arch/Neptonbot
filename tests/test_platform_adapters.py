@@ -1,6 +1,6 @@
 import unittest
 
-from platform_adapters import AdapterError, SoroushPlusAdapter
+from platform_adapters import (\n    AdapterError, AdapterCapabilities, RubikaAdapter, SoroushPlusAdapter,\n    platform_scoped_key, validate_adapter,\n)
 
 
 class FakeTransport:
@@ -84,3 +84,93 @@ class SoroushPlusAdapterTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+
+class RubikaAdapterTests(unittest.TestCase):
+    @staticmethod
+    def success(response):
+        return isinstance(response, dict) and response.get("status") == "OK"
+
+    def make_adapter(self, responses):
+        transport = FakeTransport(responses)
+        return RubikaAdapter(transport, self.success), transport
+
+    def test_polling_uses_string_cursor_and_provider_limit(self):
+        adapter, transport = self.make_adapter([{
+            "status": "OK",
+            "data": {
+                "updates": [{
+                    "type": "NewMessage",
+                    "chat_id": "chat-guid",
+                    "new_message": {"message_id": "msg-7", "text": "سلام"},
+                }],
+                "next_offset_id": "cursor-next",
+            },
+        }])
+        batch = adapter.fetch_updates("cursor-prev")
+        self.assertEqual(batch.messages[0].platform, "rubika")
+        self.assertEqual(batch.messages[0].chat_id, "chat-guid")
+        self.assertEqual(batch.messages[0].update_id, "msg-7")
+        self.assertEqual(batch.next_offset, "cursor-next")
+        self.assertEqual(transport.calls, [("getUpdates", {"limit": 100, "offset_id": "cursor-prev"})])
+
+    def test_polling_accepts_top_level_update_envelope_and_skips_non_messages(self):
+        adapter, _ = self.make_adapter([{
+            "status": "OK",
+            "updates": [
+                {"type": "NewMessage", "chat_id": "c1", "new_message": {"message_id": "m1", "text": "hello"}},
+                {"type": "OtherEvent", "chat_id": "c2"},
+            ],
+            "next_offset_id": "cursor-2",
+        }])
+        batch = adapter.fetch_updates()
+        self.assertEqual(len(batch.messages), 1)
+        self.assertEqual(batch.messages[0].text, "hello")
+
+    def test_polling_rejects_unconfirmed_or_malformed_response(self):
+        adapter, _ = self.make_adapter([{"status": "ERROR"}])
+        with self.assertRaises(AdapterError):
+            adapter.fetch_updates()
+        adapter, _ = self.make_adapter([{"status": "OK", "data": {"updates": []}}])
+        self.assertIsNone(adapter.fetch_updates().next_offset)
+
+    def test_send_message_uses_rubika_native_markup_and_requires_message_id(self):
+        adapter, transport = self.make_adapter([{
+            "status": "OK", "data": {"message_id": "sent-1"}
+        }])
+        markup = {"inline_keypad": {"rows": []}, "reply_to_message_id": "incoming-1"}
+        self.assertTrue(adapter.send_message("chat-1", "hello", markup))
+        self.assertEqual(transport.calls[0], (
+            "sendMessage",
+            {"chat_id": "chat-1", "text": "hello", **markup},
+        ))
+
+    def test_send_message_does_not_confirm_missing_receipt_or_retry(self):
+        adapter, _ = self.make_adapter([{"status": "OK", "data": {}}])
+        self.assertFalse(adapter.send_message("chat-1", "hello"))
+
+    def test_set_commands_uses_rubika_method_and_parameter(self):
+        adapter, transport = self.make_adapter([{"status": "OK"}])
+        commands = [{"command": "start", "description": "شروع"}]
+        self.assertTrue(adapter.register_commands(commands))
+        self.assertEqual(transport.calls[0], ("setCommands", {"bot_commands": commands}))
+
+    def test_cursor_validation_and_adapter_contract(self):
+        adapter, _ = self.make_adapter([{"status": "OK", "data": {"updates": [], "next_offset_id": "c"}}])
+        validate_adapter(adapter)
+        with self.assertRaises(ValueError):
+            adapter.fetch_raw_updates(12)
+        with self.assertRaises(AdapterError):
+            validate_adapter(object())
+
+    def test_platform_scoped_keys_do_not_collide_between_platforms(self):
+        self.assertEqual(platform_scoped_key("Soroush", "123"), "7:soroush:123")
+        self.assertNotEqual(
+            platform_scoped_key("soroush", "123"),
+            platform_scoped_key("rubika", "123"),
+        )
+        with self.assertRaises(ValueError):
+            platform_scoped_key("", "123")
+
+

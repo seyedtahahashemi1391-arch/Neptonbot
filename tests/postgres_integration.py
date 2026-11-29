@@ -524,6 +524,42 @@ class PostgreSQLIntegrationTests(unittest.TestCase):
             )
 
 
+    def test_platform_claim_renewal_adapter_on_postgres(self):
+        from runtime_storage import PlatformInboxStorage, PlatformRuntimeContext
+
+        platform_id = f"lease{self.suffix[:7]}"
+        queue_id = f"q-{self.suffix}"
+        chat_id = self._chat_id("claim-renewal")
+        context = PlatformRuntimeContext(platform_id)
+        now = time.time()
+        with bot.db_connect() as db:
+            storage = PlatformInboxStorage(db)
+            db.execute("""
+                INSERT INTO platform_message_queue(
+                    platform_id, platform_queue_id, update_id, platform_chat_id,
+                    message_text, queued_at, attempts, status, retry_at,
+                    response_index, lease_until, locked_by, clear_history
+                ) VALUES(?, ?, NULL, ?, 'source', ?, 0, 'processing', 0, 0, ?, 'worker-1', 0)
+            """, (platform_id, queue_id, chat_id, now, now + 30))
+            db.commit()
+            self.assertTrue(storage.renew_claim(
+                context, queue_id, "worker-1", now + 120
+            ))
+            row = db.execute("""
+                SELECT lease_until FROM platform_message_queue
+                WHERE platform_id = ? AND platform_queue_id = ?
+            """, (platform_id, queue_id)).fetchone()
+            self.assertEqual(row["lease_until"], now + 120)
+            db.commit()
+            self.assertFalse(storage.renew_claim(
+                context, queue_id, "stale-worker", now + 180
+            ))
+            db.execute("""
+                DELETE FROM platform_message_queue
+                WHERE platform_id = ? AND platform_queue_id = ?
+            """, (platform_id, queue_id))
+
+
     def test_platform_response_plan_adapter_atomic_on_postgres(self):
         import json
         from runtime_storage import PlatformInboxStorage, PlatformRuntimeContext

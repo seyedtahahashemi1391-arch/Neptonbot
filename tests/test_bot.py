@@ -1,4 +1,5 @@
 import importlib.util
+import json
 from concurrent.futures import ThreadPoolExecutor
 import os
 import tempfile
@@ -1551,6 +1552,93 @@ class LiveQueueClaimDualWriteTests(unittest.TestCase):
                             (queue_id,),
                         ).fetchone()["status"], "pending"
                     )
+
+
+
+class LiveResponsePlanDualWriteTests(unittest.TestCase):
+    def _setup_queue(self, directory):
+        path = str(Path(directory) / "response-plan-dual-write.sqlite3")
+        with patch.object(bot, "DB_PATH", path), patch.object(bot, "USE_POSTGRES", False):
+            bot.init_database()
+        return path
+
+    def test_response_plan_and_outbox_are_mirrored_atomically(self):
+        with tempfile.TemporaryDirectory(prefix="nepton-response-dual-") as directory:
+            path = self._setup_queue(directory)
+            with patch.object(bot, "DB_PATH", path), patch.object(bot, "USE_POSTGRES", False):
+                self.assertTrue(bot.db_enqueue_updates(
+                    [(83001, "response-chat", "question")], 83002
+                ))
+                claimed = bot.db_claim_next_message("worker-response-1")
+                self.assertIsNotNone(claimed)
+                plan = [
+                    {"chat_id": "response-chat", "text": "first part"},
+                    {"chat_id": "response-chat", "text": "second part"},
+                ]
+                self.assertTrue(bot.db_prepare_response_plan(
+                    claimed["id"], "worker-response-1", plan,
+                    history_user="question", history_assistant="answer",
+                ))
+                with bot.db_connect() as db:
+                    shadow = db.execute("""
+                        SELECT response_plan, response_index, history_user, history_assistant
+                        FROM platform_message_queue
+                        WHERE platform_id='soroush' AND platform_queue_id=?
+                    """, (str(claimed["id"]),)).fetchone()
+                    self.assertEqual(json.loads(shadow["response_plan"]), plan)
+                    self.assertEqual(shadow["response_index"], 0)
+                    self.assertEqual(shadow["history_user"], "question")
+                    self.assertEqual(shadow["history_assistant"], "answer")
+                    receipts = db.execute("""
+                        SELECT response_index, platform_chat_id, message_text, status
+                        FROM platform_delivery_outbox
+                        WHERE platform_id='soroush' AND platform_queue_id=?
+                        ORDER BY response_index
+                    """, (str(claimed["id"]),)).fetchall()
+                    self.assertEqual(
+                        [(x["response_index"], x["platform_chat_id"], x["message_text"], x["status"])
+                         for x in receipts],
+                        [(0, "response-chat", "first part", "pending"),
+                         (1, "response-chat", "second part", "pending")],
+                    )
+
+    def test_platform_outbox_failure_rolls_back_legacy_response_plan(self):
+        with tempfile.TemporaryDirectory(prefix="nepton-response-rollback-") as directory:
+            path = self._setup_queue(directory)
+            with patch.object(bot, "DB_PATH", path), patch.object(bot, "USE_POSTGRES", False):
+                self.assertTrue(bot.db_enqueue_updates(
+                    [(83003, "response-chat", "question")], 83004
+                ))
+                claimed = bot.db_claim_next_message("worker-response-2")
+                with bot.db_connect() as db:
+                    db.execute("""
+                        CREATE TRIGGER fail_platform_outbox
+                        BEFORE INSERT ON platform_delivery_outbox
+                        BEGIN SELECT RAISE(ABORT, 'simulated platform outbox failure'); END
+                    """)
+                with self.assertRaises(bot.sqlite3.IntegrityError):
+                    bot.db_prepare_response_plan(
+                        claimed["id"], "worker-response-2",
+                        [{"chat_id": "response-chat", "text": "answer"}],
+                        history_user="question", history_assistant="answer",
+                    )
+                with bot.db_connect() as db:
+                    legacy = db.execute(
+                        "SELECT response_plan FROM message_queue WHERE id=?",
+                        (claimed["id"],),
+                    ).fetchone()
+                    self.assertIsNone(legacy["response_plan"])
+                    self.assertEqual(
+                        db.execute(
+                            "SELECT COUNT(*) AS n FROM delivery_outbox WHERE queue_id=?",
+                            (claimed["id"],),
+                        ).fetchone()["n"], 0
+                    )
+                    shadow = db.execute("""
+                        SELECT response_plan FROM platform_message_queue
+                        WHERE platform_id='soroush' AND platform_queue_id=?
+                    """, (str(claimed["id"]),)).fetchone()
+                    self.assertIsNone(shadow["response_plan"])
 
 
 if __name__ == "__main__":

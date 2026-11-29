@@ -4,6 +4,7 @@ This file is run in a dedicated CI job against an ephemeral PostgreSQL service.
 It is intentionally not named test_*.py because the regular unit suite forces
 SQLite mode for its isolated fixtures.
 """
+import json
 import os
 import time
 import unittest
@@ -915,6 +916,84 @@ class PostgreSQLIntegrationTests(unittest.TestCase):
                 "DELETE FROM platform_feedback_pending WHERE platform_id = ?",
                 (platform_id,),
             )
+
+
+    def test_live_response_plan_dual_write_on_postgres(self):
+        from platform_storage import (
+            initialize_platform_delivery_storage, initialize_platform_storage,
+            mirror_soroush_inbox_batch_in_transaction,
+        )
+        with bot.db_connect() as db:
+            initialize_platform_storage(db)
+            initialize_platform_delivery_storage(db)
+            db.commit()
+            db.execute("BEGIN")
+            update_id = int(time.time() * 1000) % 2000000000
+            chat_id = self._chat_id("response-plan-dual")
+            db.execute(
+                "INSERT INTO processed_updates(update_id,processed_at) VALUES(?,?)",
+                (update_id, time.time()),
+            )
+            cur = db.execute("""
+                INSERT INTO message_queue(update_id,chat_id,message_text,queued_at)
+                VALUES(?,?,?,?) RETURNING id
+            """, (update_id, chat_id, "question", time.time()))
+            queue_id = cur.fetchone()["id"]
+            mirror_soroush_inbox_batch_in_transaction(
+                db, [(update_id, time.time())],
+                [(queue_id, update_id, chat_id, "question", time.time())],
+                None, time.time(),
+            )
+            db.execute("""
+                UPDATE message_queue SET status='processing', locked_by='pg-response-worker'
+                WHERE id=?
+            """, (queue_id,))
+            db.execute("""
+                UPDATE platform_message_queue
+                SET status='processing', locked_by='pg-response-worker'
+                WHERE platform_id='soroush' AND platform_queue_id=?
+            """, (str(queue_id),))
+            db.commit()
+
+        plan = [
+            {"chat_id": chat_id, "text": "first"},
+            {"chat_id": chat_id, "text": "second"},
+        ]
+        self.assertTrue(bot.db_prepare_response_plan(
+            queue_id, "pg-response-worker", plan,
+            history_user="question", history_assistant="answer",
+        ))
+        with bot.db_connect() as db:
+            shadow = db.execute("""
+                SELECT response_plan, response_index
+                FROM platform_message_queue
+                WHERE platform_id='soroush' AND platform_queue_id=?
+            """, (str(queue_id),)).fetchone()
+            self.assertEqual(json.loads(shadow["response_plan"]), plan)
+            self.assertEqual(shadow["response_index"], 0)
+            count = db.execute("""
+                SELECT COUNT(*) AS n FROM platform_delivery_outbox
+                WHERE platform_id='soroush' AND platform_queue_id=?
+            """, (str(queue_id),)).fetchone()["n"]
+            self.assertEqual(count, 2)
+            db.execute("DELETE FROM platform_delivery_outbox WHERE platform_id='soroush' AND platform_queue_id=?", (str(queue_id),))
+            db.execute("DELETE FROM delivery_outbox WHERE queue_id=?", (queue_id,))
+            db.execute("DELETE FROM platform_message_queue WHERE platform_id='soroush' AND platform_queue_id=?", (str(queue_id),))
+            db.execute("DELETE FROM message_queue WHERE id=?", (queue_id,))
+            db.execute("DELETE FROM platform_processed_updates WHERE platform_id='soroush' AND update_id=?", (str(update_id),))
+            db.execute("DELETE FROM processed_updates WHERE update_id=?", (update_id,))
+            # Initialization may have imported outbox fixtures that earlier
+            # tests later removed from the legacy table. Restore exact parity.
+            db.execute("""
+                DELETE FROM platform_delivery_outbox
+                WHERE platform_id='soroush'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM delivery_outbox l
+                      WHERE CAST(l.queue_id AS TEXT)=platform_delivery_outbox.platform_queue_id
+                        AND l.response_index=platform_delivery_outbox.response_index
+                  )
+            """)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

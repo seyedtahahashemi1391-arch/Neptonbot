@@ -853,7 +853,7 @@ def _worker_id():
     return f"{os.getpid()}:{threading.get_ident()}"
 
 def db_claim_next_message(worker_id):
-    """Claim one eligible row atomically; later messages in a chat remain ordered."""
+    """Claim one eligible row and mirror ownership atomically."""
     global _last_lease_sweep
     now = time.time()
     monotonic_now = time.monotonic()
@@ -863,14 +863,29 @@ def db_claim_next_message(worker_id):
             monotonic_now = time.monotonic()
             if monotonic_now - _last_lease_sweep >= LEASE_SWEEP_INTERVAL:
                 with db_connect() as sweep_db:
-                    changed = sweep_db.execute("""
+                    sweep_db.execute("BEGIN" if USE_POSTGRES else "BEGIN IMMEDIATE")
+                    legacy_changed = sweep_db.execute("""
                         UPDATE message_queue
                         SET status = 'pending', locked_by = NULL, lease_until = 0
                         WHERE status = 'processing' AND lease_until < ?
                     """, (now,)).rowcount
+                    shadow_changed = sweep_db.execute("""
+                        UPDATE platform_message_queue
+                        SET status = 'pending', locked_by = NULL, lease_until = 0
+                        WHERE platform_id = 'soroush'
+                          AND status = 'processing' AND lease_until < ?
+                    """, (now,)).rowcount
+                    if legacy_changed != shadow_changed:
+                        sweep_db.rollback()
+                        logger.error(
+                            "Queue lease sweep parity mismatch legacy=%s shadow=%s",
+                            legacy_changed, shadow_changed,
+                        )
+                        return None
+                    sweep_db.commit()
                 _last_lease_sweep = monotonic_now
-                if changed:
-                    logger.warning("Requeued %s expired worker lease(s)", changed)
+                if legacy_changed:
+                    logger.warning("Requeued %s expired worker lease(s)", legacy_changed)
 
     eligible_sql = """
         SELECT q.* FROM message_queue AS q
@@ -881,10 +896,6 @@ def db_claim_next_message(worker_id):
           )
         ORDER BY q.id LIMIT 1
     """
-    # PostgreSQL can lock and claim in one round trip. The previous probe
-    # opened a second pooled connection and repeated the same eligibility query
-    # for every non-empty claim. Keep the lightweight probe for SQLite, where
-    # BEGIN IMMEDIATE serializes writers and is useful to avoid idle lock churn.
     if not USE_POSTGRES:
         with db_connect() as probe_db:
             candidate = probe_db.execute(eligible_sql, (now,)).fetchone()
@@ -895,28 +906,66 @@ def db_claim_next_message(worker_id):
         db.execute("BEGIN" if USE_POSTGRES else "BEGIN IMMEDIATE")
         claim_sql = eligible_sql + (" FOR UPDATE OF q SKIP LOCKED" if USE_POSTGRES else "")
         row = db.execute(claim_sql, (now,)).fetchone()
-
         if row is None:
             db.commit()
             return None
 
+        lease_until = now + WORKER_LEASE_SECONDS
         changed = db.execute("""
             UPDATE message_queue
             SET status = 'processing', locked_by = ?, lease_until = ?
             WHERE id = ? AND status = 'pending'
-        """, (worker_id, now + WORKER_LEASE_SECONDS, row["id"])).rowcount
+        """, (worker_id, lease_until, row["id"])).rowcount
+        if changed != 1:
+            db.rollback()
+            return None
+
+        shadow_changed = db.execute("""
+            UPDATE platform_message_queue
+            SET status = 'processing', locked_by = ?, lease_until = ?
+            WHERE platform_id = 'soroush'
+              AND platform_queue_id = ? AND status = 'pending'
+        """, (worker_id, lease_until, str(row["id"]))).rowcount
+        if shadow_changed != 1:
+            db.rollback()
+            logger.error(
+                "Refusing queue claim because platform mirror is missing or not pending queue_id=%s",
+                row["id"],
+            )
+            return None
+
         db.commit()
-        return dict(row) if changed == 1 else None
+        return dict(row)
 
 
 def db_renew_lease(message_id, worker_id):
+    lease_until = time.time() + WORKER_LEASE_SECONDS
     with db_connect() as db:
+        db.execute("BEGIN" if USE_POSTGRES else "BEGIN IMMEDIATE")
         changed = db.execute("""
             UPDATE message_queue
             SET lease_until = ?
             WHERE id = ? AND status = 'processing' AND locked_by = ?
-        """, (time.time() + WORKER_LEASE_SECONDS, message_id, worker_id)).rowcount
-    return changed == 1
+        """, (lease_until, message_id, worker_id)).rowcount
+        if changed != 1:
+            db.commit()
+            return False
+        shadow_changed = db.execute("""
+            UPDATE platform_message_queue
+            SET lease_until = ?
+            WHERE platform_id = 'soroush'
+              AND platform_queue_id = ?
+              AND status = 'processing' AND locked_by = ?
+        """, (lease_until, str(message_id), worker_id)).rowcount
+        if shadow_changed != 1:
+            db.rollback()
+            logger.error(
+                "Refusing lease renewal because platform mirror is missing or not owned queue_id=%s",
+                message_id,
+            )
+            return False
+        db.commit()
+    return True
 
 
 def db_prepare_response_plan(

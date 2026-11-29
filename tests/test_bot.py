@@ -102,6 +102,27 @@ class DatabaseInitializationTests(unittest.TestCase):
                         1,
                     )
 
+                # While legacy tables remain authoritative, startup must
+                # reconcile a stale platform cursor from the legacy offset.
+                with bot.db_connect() as db:
+                    db.execute(
+                        "UPDATE bot_state SET value='opaque-cursor-updated' "
+                        "WHERE key='polling_offset'"
+                    )
+                    db.execute(
+                        "UPDATE platform_polling_state SET cursor='stale-shadow' "
+                        "WHERE platform_id='soroush'"
+                    )
+                bot.init_database()
+                with bot.db_connect() as db:
+                    self.assertEqual(
+                        db.execute(
+                            "SELECT cursor FROM platform_polling_state "
+                            "WHERE platform_id='soroush'"
+                        ).fetchone()["cursor"],
+                        "opaque-cursor-updated",
+                    )
+
 
 class ParsingTests(unittest.TestCase):
     def test_system_prompt_enforces_clean_school_essay_format(self):

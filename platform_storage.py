@@ -56,6 +56,7 @@ def initialize_platform_storage(db: Any) -> None:
         INSERT INTO platform_processed_updates(platform_id, update_id, processed_at)
         SELECT 'soroush', CAST(update_id AS TEXT), processed_at
         FROM processed_updates
+        WHERE 1 = 1
         ON CONFLICT(platform_id, update_id) DO NOTHING
     """)
 

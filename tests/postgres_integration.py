@@ -4,6 +4,7 @@ This file is run in a dedicated CI job against an ephemeral PostgreSQL service.
 It is intentionally not named test_*.py because the regular unit suite forces
 SQLite mode for its isolated fixtures.
 """
+import json
 import os
 import time
 import unittest

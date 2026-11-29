@@ -115,6 +115,7 @@ class PlatformStorageTests(unittest.TestCase):
 
     def test_inbox_batch_and_cursor_commit_atomically_with_deduplication(self):
         initialize_platform_storage(self.db)
+        self.db.commit()
         inserted = persist_platform_inbox_batch(
             self.db, "rubika",
             [("u-1", 1.0), ("u-2", 2.0), ("u-1", 3.0)],
@@ -127,6 +128,7 @@ class PlatformStorageTests(unittest.TestCase):
 
     def test_inbox_batch_failure_rolls_back_all_updates_and_cursor(self):
         initialize_platform_storage(self.db)
+        self.db.commit()
         with self.assertRaises(ValueError):
             persist_platform_inbox_batch(
                 self.db, "soroush",

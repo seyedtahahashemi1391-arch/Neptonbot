@@ -6,6 +6,7 @@ from platform_storage import (
     initialize_platform_storage,
     is_platform_feedback_pending,
     mark_platform_update_processed,
+    persist_platform_inbox_batch,
     platform_chat_key,
     set_platform_cursor,
     set_platform_feedback_pending,
@@ -110,6 +111,36 @@ class PlatformStorageTests(unittest.TestCase):
         self.assertTrue(mark_platform_update_processed(self.db, "soroush", "42", 1))
         self.assertFalse(mark_platform_update_processed(self.db, "soroush", "42", 2))
         self.assertTrue(mark_platform_update_processed(self.db, "rubika", "42", 3))
+
+
+    def test_inbox_batch_and_cursor_commit_atomically_with_deduplication(self):
+        initialize_platform_storage(self.db)
+        self.db.commit()
+        inserted = persist_platform_inbox_batch(
+            self.db, "rubika",
+            [("u-1", 1.0), ("u-2", 2.0), ("u-1", 3.0)],
+            "opaque/next?cursor=2", 4.0,
+        )
+        self.assertEqual(inserted, 2)
+        self.assertEqual(get_platform_cursor(self.db, "rubika"), "opaque/next?cursor=2")
+        self.assertFalse(mark_platform_update_processed(self.db, "rubika", "u-1", 5.0))
+        self.assertTrue(mark_platform_update_processed(self.db, "soroush", "u-1", 5.0))
+
+    def test_inbox_batch_failure_rolls_back_all_updates_and_cursor(self):
+        initialize_platform_storage(self.db)
+        self.db.commit()
+        with self.assertRaises(ValueError):
+            persist_platform_inbox_batch(
+                self.db, "soroush",
+                [("valid-first", 1.0), (True, 2.0)],
+                "must-not-advance", 3.0,
+            )
+        self.assertIsNone(get_platform_cursor(self.db, "soroush"))
+        count = self.db.execute(
+            "SELECT COUNT(*) AS n FROM platform_processed_updates "
+            "WHERE platform_id='soroush'"
+        ).fetchone()["n"]
+        self.assertEqual(count, 0)
 
     def test_chat_keys_are_unambiguous_and_platform_scoped(self):
         self.assertEqual(platform_chat_key("soroush", "42"), "soroush:2:42")

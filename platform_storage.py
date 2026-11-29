@@ -193,6 +193,38 @@ def is_platform_feedback_pending(
     return row is not None
 
 
+
+def persist_platform_inbox_batch(
+    db: Any,
+    platform_id: str,
+    updates: list[tuple[str | int, float]],
+    next_cursor: str | None,
+    updated_at: float,
+) -> int:
+    """Atomically persist a fetched batch's deduplication IDs and next cursor.
+
+    The caller must hold the platform polling lease so only one poller advances
+    a platform cursor at a time. Duplicate update IDs are harmless. If any row
+    is invalid or any write fails, every insert and the cursor update roll back.
+    Returns the number of newly recorded update IDs.
+    """
+    platform_id = _platform_id(platform_id)
+    if not isinstance(updates, list):
+        raise ValueError("updates must be a list")
+    if next_cursor is not None and (not isinstance(next_cursor, str) or not next_cursor):
+        raise ValueError("cursor must be a non-empty opaque string or None")
+
+    inserted = 0
+    with platform_transaction(db):
+        for update_id, processed_at in updates:
+            if mark_platform_update_processed(
+                db, platform_id, update_id, processed_at
+            ):
+                inserted += 1
+        set_platform_cursor(db, platform_id, next_cursor, updated_at)
+    return inserted
+
+
 def initialize_platform_delivery_storage(db: Any) -> None:
     """Create and refresh Soroush shadow copies of durable queue/delivery state."""
     db.execute("""

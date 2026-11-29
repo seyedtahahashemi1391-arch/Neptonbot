@@ -63,8 +63,10 @@ class PlatformRuntimeStorage(Protocol):
         queue_id: str,
         worker_id: str,
         response_plan: Sequence[Mapping[str, Any]],
+        lease_until: float,
         history_user: str | None = None,
         history_assistant: str | None = None,
+        clear_history: bool = False,
         feedback_action: str | None = None,
     ) -> bool:
         """Persist the claimed response plan and all outbox parts atomically."""
@@ -229,4 +231,27 @@ class PlatformInboxStorage:
         return transition_platform_delivery(
             self._db, context.platform_id, queue_id, response_index,
             expected_status, new_status, reason,
+        )
+
+
+    def persist_response_plan(
+        self,
+        context: PlatformRuntimeContext,
+        queue_id: str,
+        worker_id: str,
+        response_plan: Sequence[Mapping[str, Any]],
+        lease_until: float,
+        history_user: str | None = None,
+        history_assistant: str | None = None,
+        clear_history: bool = False,
+        feedback_action: str | None = None,
+    ) -> bool:
+        from platform_storage import persist_platform_response_plan
+
+        if not isinstance(context, PlatformRuntimeContext):
+            raise TypeError("context must be a PlatformRuntimeContext")
+        return persist_platform_response_plan(
+            self._db, context.platform_id, queue_id, worker_id,
+            response_plan, lease_until, history_user, history_assistant,
+            clear_history, feedback_action,
         )

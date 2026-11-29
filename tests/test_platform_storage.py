@@ -10,6 +10,7 @@ from platform_storage import (
     set_platform_cursor,
     set_platform_feedback_pending,
     initialize_platform_delivery_storage,
+    audit_platform_delivery_storage,
 )
 
 
@@ -175,6 +176,40 @@ class PlatformStorageTests(unittest.TestCase):
         self.assertEqual(self.db.execute(
             "SELECT COUNT(*) AS n FROM platform_delivery_outbox"
         ).fetchone()["n"], 1)
+
+
+    def test_delivery_storage_audit_detects_and_clears_drift(self):
+        self.db.execute("""
+            INSERT INTO message_queue(id, update_id, chat_id, message_text, queued_at,
+                attempts, status, retry_at, response_index, lease_until, clear_history)
+            VALUES(17, 202, 'audit-chat', 'audit payload', 10, 0, 'pending', 0, 0, 0, 0)
+        """)
+        self.db.execute("""
+            INSERT INTO delivery_outbox(queue_id, response_index, chat_id, message_text,
+                status, attempts, created_at, updated_at)
+            VALUES(17, 0, 'audit-chat', 'reply', 'uncertain', 1, 11, 12)
+        """)
+        self.db.execute("""
+            INSERT INTO dead_letters(id, original_queue_id, update_id, chat_id,
+                message_text, attempts, failed_at)
+            VALUES(27, 17, 202, 'audit-chat', 'audit payload', 2, 13)
+        """)
+        initialize_platform_delivery_storage(self.db)
+        report = audit_platform_delivery_storage(self.db)
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(report["tables"]["outbox"]["shadow_count"], 1)
+        self.db.execute("""
+            UPDATE platform_delivery_outbox SET status='pending'
+            WHERE platform_id='soroush' AND platform_queue_id='17' AND response_index=0
+        """)
+        drift = audit_platform_delivery_storage(self.db)
+        self.assertFalse(drift["ok"])
+        self.assertEqual(drift["tables"]["outbox"]["mismatched"], 1)
+        self.db.execute("""
+            UPDATE platform_delivery_outbox SET status='uncertain'
+            WHERE platform_id='soroush' AND platform_queue_id='17' AND response_index=0
+        """)
+        self.assertTrue(audit_platform_delivery_storage(self.db)["ok"])
 
 if __name__ == "__main__":
     unittest.main()

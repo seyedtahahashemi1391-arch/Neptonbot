@@ -181,6 +181,26 @@ def set_platform_feedback_pending(
         """, (platform_id, chat_id))
 
 
+def get_platform_history(
+    db: Any, platform_id: str, chat_id: str | int, limit: int
+) -> list[dict[str, str]]:
+    """Return the latest platform-scoped history entries in chronological order."""
+    platform_id = _platform_id(platform_id)
+    chat_id = _chat_id(chat_id)
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+        raise ValueError("limit must be a positive integer")
+    rows = db.execute("""
+        SELECT role, content FROM platform_conversation_history
+        WHERE platform_id = ? AND platform_chat_id = ?
+        ORDER BY created_at DESC, entry_id DESC
+        LIMIT ?
+    """, (platform_id, chat_id, limit)).fetchall()
+    return [
+        {"role": row["role"], "content": row["content"]}
+        for row in reversed(rows)
+    ]
+
+
 def is_platform_feedback_pending(
     db: Any, platform_id: str, chat_id: str | int
 ) -> bool:

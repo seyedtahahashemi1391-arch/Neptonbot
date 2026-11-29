@@ -38,7 +38,7 @@ class DatabaseInitializationTests(unittest.TestCase):
             with patch.object(bot, "DB_PATH", database_path), patch.object(
                 bot, "USE_POSTGRES", False
             ):
-                bot.initialize_database()
+                bot.init_database()
                 with bot.db_connect() as db:
                     table_names = {
                         row["name"]
@@ -72,7 +72,7 @@ class DatabaseInitializationTests(unittest.TestCase):
                     )
 
                 # Startup is idempotent and imports legacy state into scoped tables.
-                bot.initialize_database()
+                bot.init_database()
                 with bot.db_connect() as db:
                     self.assertEqual(
                         db.execute(

@@ -525,6 +525,48 @@ class PostgreSQLIntegrationTests(unittest.TestCase):
 
 
 
+
+    def test_platform_response_advancement_on_postgres(self):
+        import json
+        from runtime_storage import PlatformInboxStorage, PlatformRuntimeContext
+
+        platform_id = f"adv{self.suffix[:8]}"
+        context = PlatformRuntimeContext(platform_id)
+        chat_id = self._chat_id("advance-chat")
+        with bot.db_connect() as db:
+            storage = PlatformInboxStorage(db)
+            db.execute("""
+                INSERT INTO platform_message_queue(
+                    platform_id,platform_queue_id,platform_chat_id,message_text,
+                    queued_at,status,locked_by,response_plan,response_index
+                ) VALUES(?, 'advance-1', ?, 'source', ?, 'processing','worker-1', ?, 0)
+            """,(platform_id,chat_id,time.time(),json.dumps([
+                {"chat_id":chat_id,"text":"first"},
+                {"chat_id":chat_id,"text":"second"},
+            ])))
+            db.execute("""
+                INSERT INTO platform_delivery_outbox(
+                    platform_id,platform_queue_id,response_index,platform_chat_id,
+                    message_text,status,created_at,updated_at
+                ) VALUES(?, 'advance-1',0,?,'first','pending',1,1)
+            """,(platform_id,chat_id))
+            db.commit()
+            self.assertFalse(storage.advance_response(context,"advance-1","worker-1",0))
+            db.execute("""
+                UPDATE platform_delivery_outbox SET status='sent'
+                WHERE platform_id=? AND platform_queue_id='advance-1' AND response_index=0
+            """,(platform_id,))
+            db.commit()
+            self.assertTrue(storage.advance_response(context,"advance-1","worker-1",0))
+            self.assertFalse(storage.advance_response(context,"advance-1","worker-1",0))
+            row=db.execute("""
+                SELECT response_index FROM platform_message_queue
+                WHERE platform_id=? AND platform_queue_id='advance-1'
+            """,(platform_id,)).fetchone()
+            self.assertEqual(row["response_index"],1)
+            db.execute("DELETE FROM platform_delivery_outbox WHERE platform_id=?",(platform_id,))
+            db.execute("DELETE FROM platform_message_queue WHERE platform_id=?",(platform_id,))
+
     def test_platform_item_lifecycle_on_postgres(self):
         import json
         from runtime_storage import PlatformInboxStorage, PlatformRuntimeContext

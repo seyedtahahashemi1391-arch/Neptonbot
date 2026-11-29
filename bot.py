@@ -1192,6 +1192,7 @@ def db_mark_delivery_uncertain(message_id, response_index, reason):
 
 
 def db_advance_response(message_id, worker_id, expected_index):
+    lease_until = time.time() + WORKER_LEASE_SECONDS
     with db_connect() as db:
         db.execute("BEGIN" if USE_POSTGRES else "BEGIN IMMEDIATE")
         changed = db.execute("""
@@ -1207,7 +1208,7 @@ def db_advance_response(message_id, worker_id, expected_index):
                   WHERE queue_id = ? AND response_index = ? AND status = 'sent'
               )
         """, (
-            time.time() + WORKER_LEASE_SECONDS,
+            lease_until,
             message_id, worker_id, expected_index, message_id, expected_index,
         )).rowcount
         if changed != 1:
@@ -1228,7 +1229,7 @@ def db_advance_response(message_id, worker_id, expected_index):
                     AND response_index = ? AND status = 'sent'
               )
         """, (
-            time.time() + WORKER_LEASE_SECONDS,
+            lease_until,
             str(message_id), worker_id, expected_index,
             str(message_id), expected_index,
         )).rowcount

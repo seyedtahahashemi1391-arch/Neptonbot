@@ -271,3 +271,18 @@ class PlatformInboxStorage:
         return renew_platform_claim(
             self._db, context.platform_id, queue_id, worker_id, lease_until
         )
+
+
+    def claim_next(
+        self,
+        context: PlatformRuntimeContext,
+        worker_id: str,
+        now: float,
+    ) -> Mapping[str, Any] | None:
+        from platform_storage import claim_platform_next
+
+        if not isinstance(context, PlatformRuntimeContext):
+            raise TypeError("context must be a PlatformRuntimeContext")
+        return claim_platform_next(
+            self._db, context.platform_id, worker_id, now
+        )

@@ -193,6 +193,31 @@ def _platform_queue_id(value: str | int) -> str:
     return normalized
 
 
+def renew_platform_claim(
+    db: Any,
+    platform_id: str,
+    queue_id: str | int,
+    worker_id: str,
+    lease_until: float,
+) -> bool:
+    """Extend a live queue claim only while the same worker still owns it."""
+    platform_id = _platform_id(platform_id)
+    queue_id = _platform_queue_id(queue_id)
+    if not isinstance(worker_id, str) or not worker_id or len(worker_id) > 256:
+        raise ValueError("worker_id must contain 1..256 characters")
+    if isinstance(lease_until, bool) or not isinstance(lease_until, (int, float)):
+        raise ValueError("lease_until must be a finite future timestamp")
+    if not math.isfinite(float(lease_until)) or float(lease_until) <= time.time():
+        raise ValueError("lease_until must be a finite future timestamp")
+    changed = db.execute("""
+        UPDATE platform_message_queue
+        SET lease_until = ?
+        WHERE platform_id = ? AND platform_queue_id = ?
+          AND status = 'processing' AND locked_by = ?
+    """, (float(lease_until), platform_id, queue_id, worker_id)).rowcount
+    return changed == 1
+
+
 def persist_platform_response_plan(
     db: Any,
     platform_id: str,

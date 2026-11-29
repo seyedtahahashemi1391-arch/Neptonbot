@@ -46,3 +46,63 @@ For a local focused run:
 ```bash
 python -m unittest tests.test_platform_adapters -v
 ```
+
+
+## Phase 19: contract hardening and Rubika research
+
+### Provider-neutral contract
+
+- Update cursors are opaque values: Soroush currently uses its existing integer
+  offset, while Rubika documents `offset_id` and `next_offset_id` as strings.
+  Never increment, parse, sort, or compare an opaque cursor in shared code.
+- `platform_scoped_key(platform_id, raw_key)` creates separate durable identity
+  keys for chat IDs, cursors, and deduplication identifiers. A production
+  multi-platform database migration must use this helper consistently for
+  inbox identity, conversation history, outbox identity, and cursor storage
+  before a second adapter is activated.
+- `validate_adapter` checks the minimum adapter contract before registration.
+- Adapters do not retry sends. A send without an explicit provider receipt is
+  not treated as confirmed delivery.
+
+### Rubika Bot API v3 contract (official documentation reviewed 2026-11-29)
+
+Official documentation: https://rubika.ir/botapi and
+https://rubika.ir/botapi/methods
+
+Verified details:
+
+- API base URL: `https://botapi.rubika.ir/v3/{token}/{method}`; requests use
+  HTTP POST.
+- Polling: `getUpdates` accepts `offset_id` (string) and `limit`, and returns
+  `updates` plus `next_offset_id` (string). The next cursor must be persisted
+  exactly as returned; it is not a numeric update counter.
+- Incoming message envelope: `update.type` identifies the event; a new message
+  uses `update.chat_id` and `update.new_message.message_id/text`.
+- Text sending: `sendMessage` accepts `chat_id`, `text`, optional
+  `reply_to_message_id`, `chat_keypad`, `inline_keypad`, and
+  `chat_keypad_type`; documented success output includes `message_id`.
+- Commands: the documented method is `setCommands` with `bot_commands`.
+- Webhooks: `updateBotEndpoints` configures endpoint URLs; the official guide
+  says public HTTPS is required and warns that invalid endpoint responses can
+  temporarily halt event delivery. Webhook mode is therefore not enabled here.
+
+### Rubika adapter status
+
+`RubikaAdapter` is implemented as an isolated, dependency-injected adapter and
+covered by unit tests. It is not imported by `bot.py`, is not registered in the
+production runtime, and cannot receive traffic until a separately reviewed
+runtime integration and platform-scoped database migration are completed.
+
+The official documentation does not specify numeric rate limits or a complete
+error-response taxonomy. Those values are intentionally not guessed. The
+adapter requires an injected success predicate, preserves transport exceptions,
+and confirms `sendMessage` only when the documented `message_id` receipt is
+present. Ambiguous outcomes remain the core outbox's responsibility.
+
+### Remaining production gate
+
+Before enabling Rubika, complete and test the database migration for
+platform-scoped inbox/outbox/history/cursors, add independent runtime leasing
+and polling ownership per platform, verify live API behavior with a dedicated
+Rubika test bot, and test retry/uncertain-delivery behavior. None of those
+production switches are changed by this PR.

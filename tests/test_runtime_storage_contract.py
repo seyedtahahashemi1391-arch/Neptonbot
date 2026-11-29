@@ -157,6 +157,19 @@ class PlatformInboxAdapterTests(unittest.TestCase):
                 processed_at REAL NOT NULL, PRIMARY KEY(platform_id, update_id)
             )
         """)
+        self.db.execute("""
+            CREATE TABLE platform_conversation_history (
+                platform_id TEXT NOT NULL, platform_chat_id TEXT NOT NULL,
+                entry_id TEXT NOT NULL, role TEXT NOT NULL, content TEXT NOT NULL,
+                created_at REAL NOT NULL, PRIMARY KEY(platform_id, entry_id)
+            )
+        """)
+        self.db.execute("""
+            CREATE TABLE platform_feedback_pending (
+                platform_id TEXT NOT NULL, platform_chat_id TEXT NOT NULL,
+                PRIMARY KEY(platform_id, platform_chat_id)
+            )
+        """)
         self.storage = PlatformInboxStorage(self.db)
         self.context = PlatformRuntimeContext("rubika")
 
@@ -205,3 +218,46 @@ class PlatformInboxAdapterTests(unittest.TestCase):
             self.storage.persist_inbox_batch(
                 self.context, [{"update_id": "u", "processed_at": float("nan")}], "cursor"
             )
+
+
+    def test_platform_history_is_scoped_limited_and_chronological(self):
+        from platform_storage import get_platform_history
+
+        self.db.executemany("""
+            INSERT INTO platform_conversation_history(
+                platform_id, platform_chat_id, entry_id, role, content, created_at
+            ) VALUES(?, ?, ?, ?, ?, ?)
+        """, [
+            ("rubika", "chat-1", "e1", "user", "first", 1.0),
+            ("rubika", "chat-1", "e2", "assistant", "second", 2.0),
+            ("rubika", "chat-1", "e3", "user", "third", 3.0),
+            ("soroush", "chat-1", "e4", "user", "other platform", 4.0),
+            ("rubika", "chat-2", "e5", "user", "other chat", 5.0),
+        ])
+        self.assertEqual(
+            self.storage.get_history(self.context, "chat-1", 2),
+            [
+                {"role": "assistant", "content": "second"},
+                {"role": "user", "content": "third"},
+            ],
+        )
+        self.assertEqual(
+            get_platform_history(self.db, "soroush", "chat-1", 10),
+            [{"role": "user", "content": "other platform"}],
+        )
+
+    def test_platform_feedback_state_is_scoped_and_idempotent(self):
+        from platform_storage import is_platform_feedback_pending
+
+        self.storage.set_feedback_pending(self.context, "chat-1", True)
+        self.storage.set_feedback_pending(self.context, "chat-1", True)
+        self.assertTrue(is_platform_feedback_pending(self.db, "rubika", "chat-1"))
+        self.assertFalse(is_platform_feedback_pending(self.db, "soroush", "chat-1"))
+        self.storage.set_feedback_pending(self.context, "chat-1", False)
+        self.assertFalse(is_platform_feedback_pending(self.db, "rubika", "chat-1"))
+
+    def test_platform_history_rejects_invalid_limit(self):
+        for limit in (0, -1, True, 1.5):
+            with self.subTest(limit=limit):
+                with self.assertRaises(ValueError):
+                    self.storage.get_history(self.context, "chat-1", limit)

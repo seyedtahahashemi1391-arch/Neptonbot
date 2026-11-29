@@ -171,3 +171,26 @@ class PlatformInboxStorage:
             time.time(),
         )
         return True
+
+
+    def get_history(
+        self, context: PlatformRuntimeContext, chat_id: str, limit: int
+    ) -> Sequence[Mapping[str, Any]]:
+        from platform_storage import get_platform_history
+
+        if not isinstance(context, PlatformRuntimeContext):
+            raise TypeError("context must be a PlatformRuntimeContext")
+        return get_platform_history(self._db, context.platform_id, chat_id, limit)
+
+    def set_feedback_pending(
+        self, context: PlatformRuntimeContext, chat_id: str, pending: bool
+    ) -> None:
+        from platform_storage import set_platform_feedback_pending
+
+        if not isinstance(context, PlatformRuntimeContext):
+            raise TypeError("context must be a PlatformRuntimeContext")
+        if not isinstance(pending, bool):
+            raise ValueError("pending must be a boolean")
+        set_platform_feedback_pending(
+            self._db, context.platform_id, chat_id, pending
+        )

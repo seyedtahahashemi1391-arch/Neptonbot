@@ -524,5 +524,44 @@ class PostgreSQLIntegrationTests(unittest.TestCase):
             )
 
 
+    def test_platform_history_and_feedback_adapter_on_postgres(self):
+        from platform_storage import (
+            get_platform_history,
+            is_platform_feedback_pending,
+        )
+        from runtime_storage import PlatformInboxStorage, PlatformRuntimeContext
+
+        platform_id = f"hist{self.suffix[:8]}"
+        chat_id = self._chat_id("history-adapter")
+        context = PlatformRuntimeContext(platform_id)
+        with bot.db_connect() as db:
+            storage = PlatformInboxStorage(db)
+            db.executemany("""
+                INSERT INTO platform_conversation_history(
+                    platform_id, platform_chat_id, entry_id, role, content, created_at
+                ) VALUES(?, ?, ?, ?, ?, ?)
+            """, [
+                (platform_id, chat_id, "entry-1", "user", "first", 1.0),
+                (platform_id, chat_id, "entry-2", "assistant", "second", 2.0),
+                ("other-platform", chat_id, "entry-3", "user", "isolated", 3.0),
+            ])
+            self.assertEqual(
+                storage.get_history(context, chat_id, 1),
+                [{"role": "assistant", "content": "second"}],
+            )
+            storage.set_feedback_pending(context, chat_id, True)
+            self.assertTrue(is_platform_feedback_pending(db, platform_id, chat_id))
+            self.assertFalse(is_platform_feedback_pending(db, "soroush", chat_id))
+            storage.set_feedback_pending(context, chat_id, False)
+            self.assertFalse(is_platform_feedback_pending(db, platform_id, chat_id))
+            db.execute(
+                "DELETE FROM platform_conversation_history WHERE platform_id = ?",
+                (platform_id,),
+            )
+            db.execute(
+                "DELETE FROM platform_feedback_pending WHERE platform_id = ?",
+                (platform_id,),
+            )
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

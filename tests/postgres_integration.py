@@ -558,8 +558,8 @@ class PostgreSQLIntegrationTests(unittest.TestCase):
             self.assertTrue(is_platform_feedback_pending(db,platform_id,chat_id))
             db.execute("""
                 INSERT INTO platform_message_queue(
-                    platform_id,platform_queue_id,platform_chat_id,queued_at,status,locked_by
-                ) VALUES(?, 'retry-1', ?, ?, 'processing','worker-1')
+                    platform_id,platform_queue_id,platform_chat_id,message_text,queued_at,status,locked_by
+                ) VALUES(?, 'retry-1', ?, 'retry message', ?, 'processing','worker-1')
             """,(platform_id,chat_id,time.time()))
             db.commit()
             self.assertTrue(storage.retry_item(context,"retry-1","worker-1",time.time()+30,"retry"))

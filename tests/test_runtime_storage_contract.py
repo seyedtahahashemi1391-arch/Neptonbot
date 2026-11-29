@@ -1,0 +1,138 @@
+import sqlite3
+import unittest
+
+from platform_storage import (
+    get_platform_cursor,
+    mark_platform_update_processed,
+    platform_transaction,
+    set_platform_cursor,
+)
+from runtime_storage import PlatformRuntimeContext, PlatformRuntimeStorage
+
+
+class _MinimalStorage:
+    """Structural sample proving the Protocol can be implemented without inheritance."""
+
+    def persist_inbox_batch(self, context, updates, next_cursor):
+        return True
+
+    def claim_next(self, context, worker_id, now):
+        return None
+
+    def renew_claim(self, context, queue_id, worker_id, lease_until):
+        return True
+
+    def persist_response_plan(
+        self, context, queue_id, worker_id, response_plan,
+        history_user=None, history_assistant=None, feedback_action=None,
+    ):
+        return True
+
+    def get_delivery(self, context, queue_id, response_index):
+        return None
+
+    def transition_delivery(
+        self, context, queue_id, response_index, expected_status,
+        new_status, reason=None,
+    ):
+        return True
+
+    def complete_item(self, context, queue_id, worker_id):
+        return True
+
+    def retry_item(self, context, queue_id, worker_id, retry_at, reason):
+        return True
+
+    def move_to_dead_letter(self, context, queue_id, worker_id, reason):
+        return None
+
+    def get_history(self, context, chat_id, limit):
+        return []
+
+    def set_feedback_pending(self, context, chat_id, pending):
+        return None
+
+
+class RuntimeStorageContractTests(unittest.TestCase):
+    def setUp(self):
+        self.db = sqlite3.connect(":memory:")
+        self.db.row_factory = sqlite3.Row
+        self.db.execute("""
+            CREATE TABLE platform_polling_state (
+                platform_id TEXT PRIMARY KEY, cursor TEXT, updated_at REAL NOT NULL
+            )
+        """)
+        self.db.execute("""
+            CREATE TABLE platform_processed_updates (
+                platform_id TEXT NOT NULL, update_id TEXT NOT NULL,
+                processed_at REAL NOT NULL, PRIMARY KEY(platform_id, update_id)
+            )
+        """)
+
+    def tearDown(self):
+        self.db.close()
+
+    def test_platform_context_requires_explicit_normalized_identity(self):
+        self.assertEqual(PlatformRuntimeContext("soroush").platform_id, "soroush")
+        self.assertEqual(PlatformRuntimeContext("rubika").platform_id, "rubika")
+        for invalid in ("", "Soroush", "soroush plus", "soroush:1", None):
+            with self.subTest(platform_id=invalid):
+                with self.assertRaises(ValueError):
+                    PlatformRuntimeContext(invalid)
+
+    def test_storage_protocol_is_structural(self):
+        self.assertIsInstance(_MinimalStorage(), PlatformRuntimeStorage)
+
+    def test_inbox_deduplication_and_cursor_commit_atomically(self):
+        context = PlatformRuntimeContext("rubika")
+        with platform_transaction(self.db):
+            inserted = mark_platform_update_processed(
+                self.db, context.platform_id, "provider-update-A9", 10.0
+            )
+            set_platform_cursor(
+                self.db, context.platform_id, "opaque/next?cursor=A9", 10.0
+            )
+        self.assertTrue(inserted)
+        self.assertEqual(
+            get_platform_cursor(self.db, "rubika"), "opaque/next?cursor=A9"
+        )
+        self.assertEqual(
+            self.db.execute("""
+                SELECT COUNT(*) AS n FROM platform_processed_updates
+                WHERE platform_id='rubika' AND update_id='provider-update-A9'
+            """).fetchone()["n"],
+            1,
+        )
+
+    def test_cursor_does_not_advance_when_inbox_transaction_rolls_back(self):
+        with self.assertRaisesRegex(RuntimeError, "simulated persistence failure"):
+            with platform_transaction(self.db):
+                mark_platform_update_processed(
+                    self.db, "soroush", "501", 11.0
+                )
+                set_platform_cursor(self.db, "soroush", "502", 11.0)
+                raise RuntimeError("simulated persistence failure")
+
+        self.assertIsNone(get_platform_cursor(self.db, "soroush"))
+        self.assertEqual(
+            self.db.execute(
+                "SELECT COUNT(*) AS n FROM platform_processed_updates"
+            ).fetchone()["n"],
+            0,
+        )
+
+    def test_nested_transaction_is_rejected_without_stealing_outer_ownership(self):
+        self.db.execute("BEGIN")
+        try:
+            with self.assertRaisesRegex(RuntimeError, "nested transactions"):
+                with platform_transaction(self.db):
+                    self.fail("nested transaction body must not execute")
+            self.assertTrue(self.db.in_transaction)
+            self.db.rollback()
+        finally:
+            if self.db.in_transaction:
+                self.db.rollback()
+
+
+if __name__ == "__main__":
+    unittest.main()

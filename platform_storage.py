@@ -7,7 +7,8 @@ reviewed, atomic queue/inbox/outbox migration is completed.
 from __future__ import annotations
 
 import re
-from typing import Any
+from contextlib import contextmanager
+from typing import Any, Iterator
 
 _PLATFORM_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
 
@@ -539,3 +540,23 @@ def audit_platform_state_storage(db: Any, platform_id: str = "soroush") -> dict[
     )
     report["cutover_safe"] = report["ok"] and not report["blockers"]
     return report
+
+
+
+@contextmanager
+def platform_transaction(db: Any) -> Iterator[Any]:
+    """Run a group of platform-state writes in one explicit transaction.
+
+    The caller owns the connection. Nested transactions are rejected rather
+    than silently committing or rolling back a transaction owned elsewhere.
+    This helper is intentionally not wired into the production runtime yet.
+    """
+    if getattr(db, "in_transaction", False):
+        raise RuntimeError("platform_transaction does not support nested transactions")
+    db.execute("BEGIN")
+    try:
+        yield db
+        db.commit()
+    except BaseException:
+        db.rollback()
+        raise

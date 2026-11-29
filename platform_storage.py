@@ -1,8 +1,8 @@
 """Additive, platform-scoped durable state primitives.
 
-This module is intentionally not wired into the production polling path yet.
-The legacy Soroush runtime remains authoritative until the complete queue,
-history, outbox, and lease migration is reviewed as one atomic change.
+The production Soroush path remains authoritative. These shadow tables are
+backfilled idempotently and are not read by live workers until a separately
+reviewed, atomic queue/inbox/outbox migration is completed.
 """
 from __future__ import annotations
 
@@ -16,6 +16,22 @@ def _platform_id(value: str) -> str:
     if not isinstance(value, str) or not _PLATFORM_RE.fullmatch(value):
         raise ValueError("platform_id must be a normalized platform identifier")
     return value
+
+
+def _chat_id(value: str) -> str:
+    if not isinstance(value, (str, int)) or isinstance(value, bool):
+        raise ValueError("chat_id must be a string or integer")
+    normalized = str(value)
+    if not normalized or len(normalized) > 512:
+        raise ValueError("chat_id must contain 1..512 characters")
+    return normalized
+
+
+def platform_chat_key(platform_id: str, chat_id: str | int) -> str:
+    """Return an unambiguous stable key; raw provider IDs are never rewritten."""
+    platform_id = _platform_id(platform_id)
+    chat_id = _chat_id(chat_id)
+    return f"{platform_id}:{len(chat_id)}:{chat_id}"
 
 
 def initialize_platform_storage(db: Any) -> None:
@@ -43,8 +59,31 @@ def initialize_platform_storage(db: Any) -> None:
             updated_at DOUBLE PRECISION NOT NULL
         )
     """)
-    # Preserve the existing Soroush cursor exactly as text. Do not convert it
-    # to an integer here: future providers use opaque string cursors.
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS platform_conversation_history (
+            platform_id TEXT NOT NULL,
+            platform_chat_id TEXT NOT NULL,
+            entry_id TEXT NOT NULL,
+            role TEXT NOT NULL,
+            content TEXT NOT NULL,
+            created_at DOUBLE PRECISION NOT NULL,
+            PRIMARY KEY (platform_id, entry_id)
+        )
+    """)
+    db.execute("""
+        CREATE INDEX IF NOT EXISTS idx_platform_history_chat
+        ON platform_conversation_history(platform_id, platform_chat_id, created_at, entry_id)
+    """)
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS platform_feedback_pending (
+            platform_id TEXT NOT NULL,
+            platform_chat_id TEXT NOT NULL,
+            PRIMARY KEY (platform_id, platform_chat_id)
+        )
+    """)
+
+    # Preserve the Soroush cursor exactly as text: other providers may use
+    # opaque cursors that must never be parsed or incremented.
     db.execute("""
         INSERT INTO platform_polling_state(platform_id, cursor, updated_at)
         SELECT 'soroush', value, 0
@@ -58,6 +97,25 @@ def initialize_platform_storage(db: Any) -> None:
         FROM processed_updates
         WHERE 1 = 1
         ON CONFLICT(platform_id, update_id) DO NOTHING
+    """)
+    # Keep a deterministic reference to each legacy history row so rerunning
+    # this migration cannot duplicate it. New entries can use UUID-based IDs.
+    db.execute("""
+        INSERT INTO platform_conversation_history(
+            platform_id, platform_chat_id, entry_id, role, content, created_at
+        )
+        SELECT 'soroush', chat_id, 'legacy:' || CAST(id AS TEXT),
+               role, content, created_at
+        FROM conversation_history
+        WHERE 1 = 1
+        ON CONFLICT(platform_id, entry_id) DO NOTHING
+    """)
+    db.execute("""
+        INSERT INTO platform_feedback_pending(platform_id, platform_chat_id)
+        SELECT 'soroush', chat_id
+        FROM feedback_pending
+        WHERE 1 = 1
+        ON CONFLICT(platform_id, platform_chat_id) DO NOTHING
     """)
 
 
@@ -102,3 +160,33 @@ def mark_platform_update_processed(
         ON CONFLICT(platform_id, update_id) DO NOTHING
     """, (platform_id, normalized_id, float(processed_at)))
     return result.rowcount > 0
+
+
+def set_platform_feedback_pending(
+    db: Any, platform_id: str, chat_id: str | int, pending: bool
+) -> None:
+    platform_id = _platform_id(platform_id)
+    chat_id = _chat_id(chat_id)
+    if pending:
+        db.execute("""
+            INSERT INTO platform_feedback_pending(platform_id, platform_chat_id)
+            VALUES(?, ?)
+            ON CONFLICT(platform_id, platform_chat_id) DO NOTHING
+        """, (platform_id, chat_id))
+    else:
+        db.execute("""
+            DELETE FROM platform_feedback_pending
+            WHERE platform_id = ? AND platform_chat_id = ?
+        """, (platform_id, chat_id))
+
+
+def is_platform_feedback_pending(
+    db: Any, platform_id: str, chat_id: str | int
+) -> bool:
+    platform_id = _platform_id(platform_id)
+    chat_id = _chat_id(chat_id)
+    row = db.execute("""
+        SELECT 1 FROM platform_feedback_pending
+        WHERE platform_id = ? AND platform_chat_id = ?
+    """, (platform_id, chat_id)).fetchone()
+    return row is not None

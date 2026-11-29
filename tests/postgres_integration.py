@@ -347,8 +347,7 @@ class PostgreSQLIntegrationTests(unittest.TestCase):
                 db, platform_id,
                 [("msg-1", 10.0, self._chat_id("inbox-a"), "hello"),
                  ("event-2", 11.0)],
-                "provider/messages/cursor", 12.0,
-            )
+                "provider/messages/cursor", 12.0,            )
             self.assertEqual(inserted, 2)
             self.assertEqual(get_platform_cursor(db, platform_id), "provider/messages/cursor")
             row = db.execute("""
@@ -383,9 +382,9 @@ class PostgreSQLIntegrationTests(unittest.TestCase):
             db.execute("INSERT INTO processed_updates(update_id,processed_at) VALUES(?,?)",(update_id,10.0))
             cur=db.execute("""
                 INSERT INTO message_queue(update_id,chat_id,message_text,queued_at)
-                VALUES(?,?,?,?)
+                VALUES(?,?,?,?) RETURNING id
             """,(update_id,self._chat_id("dual-write"),"hello",10.0))
-            queue_id=cur.lastrowid
+            queue_id=cur.fetchone()["id"]
             db.execute("""
                 INSERT INTO bot_state(key,value) VALUES('polling_offset',?)
                 ON CONFLICT(key) DO UPDATE SET value=excluded.value

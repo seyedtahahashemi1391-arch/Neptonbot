@@ -352,6 +352,7 @@ class PlatformInboxAdapterTests(unittest.TestCase):
                 platform_id, platform_queue_id, status, locked_by
             ) VALUES('rubika', 'q-plan', 'processing', 'worker-1')
         """)
+        self.db.commit()
         plan = [
             {"chat_id": "chat-1", "text": "first", "reply_markup": {"keyboard": []}},
             {"chat_id": 42, "text": "second"},
@@ -402,6 +403,7 @@ class PlatformInboxAdapterTests(unittest.TestCase):
                 platform_id, platform_queue_id, status, locked_by
             ) VALUES('rubika', ?, 'processing', ?)
         """, [("q-stale", "worker-current"), ("q-invalid", "worker-1")])
+        self.db.commit()
         self.assertFalse(self.storage.persist_response_plan(
             self.context, "q-stale", "worker-old",
             [{"chat_id": "chat", "text": "no"}], 123.0,
@@ -427,6 +429,7 @@ class PlatformInboxAdapterTests(unittest.TestCase):
                 platform_id, platform_queue_id, status, locked_by
             ) VALUES('rubika', 'q-invalid-markup', 'processing', 'worker-1')
         """)
+        self.db.commit()
         with self.assertRaisesRegex(ValueError, "reply_markup"):
             self.storage.persist_response_plan(
                 self.context, "q-invalid-markup", "worker-1",

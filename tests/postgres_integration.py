@@ -542,6 +542,7 @@ class PostgreSQLIntegrationTests(unittest.TestCase):
                     response_index, lease_until, locked_by, clear_history
                 ) VALUES(?, ?, NULL, ?, 'source', ?, 0, 'processing', 0, 0, ?, 'worker-1', 0)
             """, (platform_id, queue_id, chat_id, now, now + 60))
+            db.commit()
             plan = [
                 {"chat_id": chat_id, "text": "reply one", "reply_markup": {"keyboard": []}},
                 {"chat_id": chat_id, "text": "reply two"},

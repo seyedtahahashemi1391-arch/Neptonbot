@@ -978,6 +978,7 @@ def db_prepare_response_plan(
     feedback_action=None,
 ):
     serialized = json.dumps(response_plan, ensure_ascii=False, separators=(",", ":"))
+    lease_until = time.time() + WORKER_LEASE_SECONDS
     with db_connect() as db:
         db.execute("BEGIN" if USE_POSTGRES else "BEGIN IMMEDIATE")
         changed = db.execute("""
@@ -996,30 +997,80 @@ def db_prepare_response_plan(
             history_assistant,
             1 if clear_history else 0,
             feedback_action,
-            time.time() + WORKER_LEASE_SECONDS,
+            lease_until,
             message_id,
             worker_id,
         )).rowcount
-        if changed == 1:
-            now = time.time()
-            for index, part in enumerate(response_plan):
-                if not isinstance(part, dict) or not part.get("chat_id") or not isinstance(part.get("text"), str):
-                    db.rollback()
-                    raise ValueError("Invalid response plan item for durable outbox")
-                markup = part.get("reply_markup")
-                db.execute("""
-                    INSERT INTO delivery_outbox(
-                        queue_id, response_index, chat_id, message_text,
-                        reply_markup, status, attempts, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, 'pending', 0, ?, ?)
-                    ON CONFLICT(queue_id, response_index) DO NOTHING
-                """, (
-                    message_id, index, str(part["chat_id"]), part["text"],
-                    json.dumps(markup, ensure_ascii=False) if markup is not None else None,
-                    now, now,
-                ))
+        if changed != 1:
+            db.commit()
+            return False
+
+        now = time.time()
+        for index, part in enumerate(response_plan):
+            if not isinstance(part, dict) or not part.get("chat_id") or not isinstance(part.get("text"), str):
+                db.rollback()
+                raise ValueError("Invalid response plan item for durable outbox")
+            markup = part.get("reply_markup")
+            markup_json = json.dumps(markup, ensure_ascii=False) if markup is not None else None
+            db.execute("""
+                INSERT INTO delivery_outbox(
+                    queue_id, response_index, chat_id, message_text,
+                    reply_markup, status, attempts, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, 'pending', 0, ?, ?)
+                ON CONFLICT(queue_id, response_index) DO NOTHING
+            """, (
+                message_id, index, str(part["chat_id"]), part["text"],
+                markup_json, now, now,
+            ))
+
+        shadow_changed = db.execute("""
+            UPDATE platform_message_queue
+            SET response_plan = ?,
+                response_index = 0,
+                history_user = ?,
+                history_assistant = ?,
+                clear_history = ?,
+                feedback_action = ?,
+                lease_until = ?
+            WHERE platform_id = 'soroush'
+              AND platform_queue_id = ?
+              AND status = 'processing'
+              AND locked_by = ?
+              AND response_plan IS NULL
+        """, (
+            serialized,
+            history_user,
+            history_assistant,
+            1 if clear_history else 0,
+            feedback_action,
+            lease_until,
+            str(message_id),
+            worker_id,
+        )).rowcount
+        if shadow_changed != 1:
+            db.rollback()
+            logger.error(
+                "Refusing response plan because platform queue mirror is missing or stale queue_id=%s",
+                message_id,
+            )
+            return False
+
+        for index, part in enumerate(response_plan):
+            markup = part.get("reply_markup")
+            markup_json = json.dumps(markup, ensure_ascii=False) if markup is not None else None
+            db.execute("""
+                INSERT INTO platform_delivery_outbox(
+                    platform_id, platform_queue_id, response_index,
+                    platform_chat_id, message_text, reply_markup,
+                    status, attempts, created_at, updated_at
+                ) VALUES('soroush', ?, ?, ?, ?, ?, 'pending', 0, ?, ?)
+                ON CONFLICT(platform_id, platform_queue_id, response_index) DO NOTHING
+            """, (
+                str(message_id), index, str(part["chat_id"]), part["text"],
+                markup_json, now, now,
+            ))
         db.commit()
-    return changed == 1
+    return True
 
 
 def db_get_delivery_state(message_id, response_index):

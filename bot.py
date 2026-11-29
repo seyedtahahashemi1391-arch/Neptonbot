@@ -1085,66 +1085,159 @@ def db_get_delivery_state(message_id, response_index):
 def db_mark_delivery_sending(message_id, response_index):
     now = time.time()
     with db_connect() as db:
+        db.execute("BEGIN" if USE_POSTGRES else "BEGIN IMMEDIATE")
         changed = db.execute("""
             UPDATE delivery_outbox
             SET status = 'sending', attempts = attempts + 1,
                 updated_at = ?, last_error = NULL
             WHERE queue_id = ? AND response_index = ? AND status = 'pending'
         """, (now, message_id, response_index)).rowcount
-    return changed == 1
+        if changed != 1:
+            db.commit()
+            return False
+        shadow_changed = db.execute("""
+            UPDATE platform_delivery_outbox
+            SET status = 'sending', attempts = attempts + 1,
+                updated_at = ?, last_error = NULL
+            WHERE platform_id='soroush' AND platform_queue_id = ?
+              AND response_index = ? AND status = 'pending'
+        """, (now, str(message_id), response_index)).rowcount
+        if shadow_changed != 1:
+            db.rollback()
+            logger.error("Delivery send claim mirror mismatch queue_id=%s index=%s", message_id, response_index)
+            return False
+        db.commit()
+    return True
 
 
 def db_mark_delivery_sent(message_id, response_index):
     now = time.time()
     with db_connect() as db:
+        db.execute("BEGIN" if USE_POSTGRES else "BEGIN IMMEDIATE")
         changed = db.execute("""
             UPDATE delivery_outbox
             SET status = 'sent', updated_at = ?, last_error = NULL
             WHERE queue_id = ? AND response_index = ? AND status = 'sending'
         """, (now, message_id, response_index)).rowcount
-    return changed == 1
+        if changed != 1:
+            db.commit()
+            return False
+        shadow_changed = db.execute("""
+            UPDATE platform_delivery_outbox
+            SET status = 'sent', updated_at = ?, last_error = NULL
+            WHERE platform_id='soroush' AND platform_queue_id = ?
+              AND response_index = ? AND status = 'sending'
+        """, (now, str(message_id), response_index)).rowcount
+        if shadow_changed != 1:
+            db.rollback()
+            logger.error("Delivery sent mirror mismatch queue_id=%s index=%s", message_id, response_index)
+            return False
+        db.commit()
+    return True
 
 
 def db_reset_delivery_pending(message_id, response_index, reason):
-    """Return a definitely rejected send to pending so the durable queue can retry it."""
+    """Return a definitely rejected send to pending on both outboxes atomically."""
     now = time.time()
+    error = (reason or "delivery was rejected and is safe to retry")[:500]
     with db_connect() as db:
+        db.execute("BEGIN" if USE_POSTGRES else "BEGIN IMMEDIATE")
         changed = db.execute("""
             UPDATE delivery_outbox
             SET status = 'pending', updated_at = ?, last_error = ?
             WHERE queue_id = ? AND response_index = ? AND status = 'sending'
-        """, (now, (reason or "delivery was rejected and is safe to retry")[:500],
-              message_id, response_index)).rowcount
-    return changed == 1
+        """, (now, error, message_id, response_index)).rowcount
+        if changed != 1:
+            db.commit()
+            return False
+        shadow_changed = db.execute("""
+            UPDATE platform_delivery_outbox
+            SET status = 'pending', updated_at = ?, last_error = ?
+            WHERE platform_id='soroush' AND platform_queue_id = ?
+              AND response_index = ? AND status = 'sending'
+        """, (now, error, str(message_id), response_index)).rowcount
+        if shadow_changed != 1:
+            db.rollback()
+            logger.error("Delivery pending mirror mismatch queue_id=%s index=%s", message_id, response_index)
+            return False
+        db.commit()
+    return True
 
 
 def db_mark_delivery_uncertain(message_id, response_index, reason):
     now = time.time()
+    error = (reason or "delivery outcome uncertain")[:500]
     with db_connect() as db:
+        db.execute("BEGIN" if USE_POSTGRES else "BEGIN IMMEDIATE")
         changed = db.execute("""
             UPDATE delivery_outbox
             SET status = 'uncertain', updated_at = ?, last_error = ?
             WHERE queue_id = ? AND response_index = ? AND status = 'sending'
-        """, (now, (reason or "delivery outcome uncertain")[:500], message_id, response_index)).rowcount
-    return changed == 1
+        """, (now, error, message_id, response_index)).rowcount
+        if changed != 1:
+            db.commit()
+            return False
+        shadow_changed = db.execute("""
+            UPDATE platform_delivery_outbox
+            SET status = 'uncertain', updated_at = ?, last_error = ?
+            WHERE platform_id='soroush' AND platform_queue_id = ?
+              AND response_index = ? AND status = 'sending'
+        """, (now, error, str(message_id), response_index)).rowcount
+        if shadow_changed != 1:
+            db.rollback()
+            logger.error("Delivery uncertain mirror mismatch queue_id=%s index=%s", message_id, response_index)
+            return False
+        db.commit()
+    return True
 
 
 def db_advance_response(message_id, worker_id, expected_index):
     with db_connect() as db:
+        db.execute("BEGIN" if USE_POSTGRES else "BEGIN IMMEDIATE")
         changed = db.execute("""
             UPDATE message_queue
             SET response_index = response_index + 1,
-                lease_until = ?            WHERE id = ?
+                lease_until = ?
+            WHERE id = ?
               AND status = 'processing'
               AND locked_by = ?
               AND response_index = ?
+              AND EXISTS (
+                  SELECT 1 FROM delivery_outbox
+                  WHERE queue_id = ? AND response_index = ? AND status = 'sent'
+              )
         """, (
             time.time() + WORKER_LEASE_SECONDS,
-            message_id,
-            worker_id,
-            expected_index,
+            message_id, worker_id, expected_index, message_id, expected_index,
         )).rowcount
-    return changed == 1
+        if changed != 1:
+            db.commit()
+            return False
+        shadow_changed = db.execute("""
+            UPDATE platform_message_queue
+            SET response_index = response_index + 1,
+                lease_until = ?
+            WHERE platform_id='soroush'
+              AND platform_queue_id = ?
+              AND status = 'processing'
+              AND locked_by = ?
+              AND response_index = ?
+              AND EXISTS (
+                  SELECT 1 FROM platform_delivery_outbox
+                  WHERE platform_id='soroush' AND platform_queue_id = ?
+                    AND response_index = ? AND status = 'sent'
+              )
+        """, (
+            time.time() + WORKER_LEASE_SECONDS,
+            str(message_id), worker_id, expected_index,
+            str(message_id), expected_index,
+        )).rowcount
+        if shadow_changed != 1:
+            db.rollback()
+            logger.error("Response advancement mirror mismatch queue_id=%s index=%s", message_id, expected_index)
+            return False
+        db.commit()
+    return True
 
 
 def db_finish_message(message_id, worker_id):

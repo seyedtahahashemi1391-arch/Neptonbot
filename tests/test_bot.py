@@ -971,6 +971,25 @@ class DatabaseWorkflowTests(unittest.TestCase):
         self.assertEqual(queued["message_text"], "retry me")
         self.assertEqual(queued["status"], "pending")
         self.assertIsNone(queued["update_id"])
+        with bot.db_connect() as db:
+            shadow_queue = db.execute("""
+                SELECT platform_queue_id, status, update_id
+                FROM platform_message_queue
+                WHERE platform_id='soroush' AND platform_queue_id=?
+            """, (str(result["queue_id"]),)).fetchone()
+            shadow_dead = db.execute("""
+                SELECT status, requeued_platform_queue_id
+                FROM platform_dead_letters
+                WHERE platform_id='soroush' AND platform_dead_letter_id=?
+            """, (str(dead_id),)).fetchone()
+            self.assertEqual(
+                (shadow_queue["platform_queue_id"], shadow_queue["status"], shadow_queue["update_id"]),
+                (str(result["queue_id"]), "pending", None),
+            )
+            self.assertEqual(
+                (shadow_dead["status"], shadow_dead["requeued_platform_queue_id"]),
+                ("requeued", str(result["queue_id"])),
+            )
         self.assertEqual(bot.db_requeue_dead_letter(dead_id)["reason"], "not_found")
 
     def test_dead_letter_requeue_refuses_partial_or_uncertain_delivery(self):
@@ -1805,6 +1824,82 @@ class LiveItemLifecycleDualWriteTests(unittest.TestCase):
                             SELECT COUNT(*) AS n FROM platform_feedback_pending
                             WHERE platform_id='soroush' AND platform_chat_id='lifecycle-chat'
                         """).fetchone()["n"], 1
+                    )
+
+
+
+class LiveRetentionAndHistoryDualWriteTests(unittest.TestCase):
+    def test_retention_cleanup_removes_processed_and_dead_letter_rows_on_both_sides(self):
+        with tempfile.TemporaryDirectory(prefix="nepton-retention-dual-") as directory:
+            path = str(Path(directory) / "retention-dual-write.sqlite3")
+            with patch.object(bot, "DB_PATH", path), patch.object(bot, "USE_POSTGRES", False):
+                bot.init_database()
+                self.assertTrue(bot.db_enqueue_updates(
+                    [(86001, "retention-chat", "expire me")], 86002
+                ))
+                item = bot.db_claim_next_message("retention-worker")
+                self.assertIsNotNone(bot.db_dead_letter(
+                    item["id"], "retention-worker", "retention test"
+                ))
+                with bot.db_connect() as db:
+                    db.execute("UPDATE processed_updates SET processed_at=0")
+                    db.execute("""
+                        UPDATE platform_processed_updates SET processed_at=0
+                        WHERE platform_id='soroush'
+                    """)
+                    db.execute("UPDATE dead_letters SET failed_at=0")
+                    db.execute("""
+                        UPDATE platform_dead_letters SET failed_at=0
+                        WHERE platform_id='soroush'
+                    """)
+                bot.db_cleanup_old_records()
+                with bot.db_connect() as db:
+                    self.assertEqual(
+                        db.execute("SELECT COUNT(*) AS n FROM processed_updates").fetchone()["n"], 0
+                    )
+                    self.assertEqual(
+                        db.execute("""
+                            SELECT COUNT(*) AS n FROM platform_processed_updates
+                            WHERE platform_id='soroush'
+                        """).fetchone()["n"], 0
+                    )
+                    self.assertEqual(
+                        db.execute("SELECT COUNT(*) AS n FROM dead_letters").fetchone()["n"], 0
+                    )
+                    self.assertEqual(
+                        db.execute("""
+                            SELECT COUNT(*) AS n FROM platform_dead_letters
+                            WHERE platform_id='soroush'
+                        """).fetchone()["n"], 0
+                    )
+
+    def test_reset_history_clears_legacy_and_platform_history(self):
+        with tempfile.TemporaryDirectory(prefix="nepton-history-reset-") as directory:
+            path = str(Path(directory) / "history-reset.sqlite3")
+            with patch.object(bot, "DB_PATH", path), patch.object(bot, "USE_POSTGRES", False):
+                bot.init_database()
+                with bot.db_connect() as db:
+                    db.execute("""
+                        INSERT INTO conversation_history(chat_id, role, content, created_at)
+                        VALUES('reset-chat','user','hello',1)
+                    """)
+                    db.execute("""
+                        INSERT INTO platform_conversation_history(
+                            platform_id, platform_chat_id, entry_id, role, content, created_at
+                        ) VALUES('soroush','reset-chat','test:1','user','hello',1)
+                    """)
+                bot.reset_history("reset-chat")
+                with bot.db_connect() as db:
+                    self.assertEqual(
+                        db.execute(
+                            "SELECT COUNT(*) AS n FROM conversation_history WHERE chat_id='reset-chat'"
+                        ).fetchone()["n"], 0
+                    )
+                    self.assertEqual(
+                        db.execute("""
+                            SELECT COUNT(*) AS n FROM platform_conversation_history
+                            WHERE platform_id='soroush' AND platform_chat_id='reset-chat'
+                        """).fetchone()["n"], 0
                     )
 
 

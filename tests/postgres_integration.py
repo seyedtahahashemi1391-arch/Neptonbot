@@ -297,6 +297,52 @@ class PostgreSQLIntegrationTests(unittest.TestCase):
             bot._runtime_lock_acquired = previous_acquired
 
 
+
+    def test_platform_inbox_batch_is_atomic_on_postgres(self):
+        from platform_storage import (
+            get_platform_cursor,
+            persist_platform_inbox_batch,
+        )
+
+        platform_id = f"ci{self.suffix[:8]}"
+        with bot.db_connect() as db:
+            inserted = persist_platform_inbox_batch(
+                db, platform_id,
+                [("opaque-update-A", 10.0), ("opaque-update-B", 11.0)],
+                "provider/opaque?cursor=B", 12.0,
+            )
+            self.assertEqual(inserted, 2)
+            self.assertEqual(
+                get_platform_cursor(db, platform_id),
+                "provider/opaque?cursor=B",
+            )
+
+            with self.assertRaises(ValueError):
+                persist_platform_inbox_batch(
+                    db, platform_id,
+                    [("opaque-update-C", 13.0), (True, 14.0)],
+                    "cursor-must-not-advance", 15.0,
+                )
+
+            self.assertEqual(
+                get_platform_cursor(db, platform_id),
+                "provider/opaque?cursor=B",
+            )
+            count = db.execute(
+                "SELECT COUNT(*) AS n FROM platform_processed_updates "
+                "WHERE platform_id = ?",
+                (platform_id,),
+            ).fetchone()["n"]
+            self.assertEqual(count, 2)
+            db.execute(
+                "DELETE FROM platform_processed_updates WHERE platform_id = ?",
+                (platform_id,),
+            )
+            db.execute(
+                "DELETE FROM platform_polling_state WHERE platform_id = ?",
+                (platform_id,),
+            )
+
     def test_platform_scoped_chat_storage_is_idempotent_on_postgres(self):
         from platform_storage import (
             initialize_platform_storage,

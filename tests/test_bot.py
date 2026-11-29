@@ -1373,5 +1373,65 @@ class PlatformAdapterRuntimeIntegrationTests(unittest.TestCase):
             self.assertFalse(bot.register_bot_commands())
 
 
+
+class LiveInboxDualWriteTests(unittest.TestCase):
+    def test_db_enqueue_updates_atomically_mirrors_legacy_inbox(self):
+        with tempfile.TemporaryDirectory(prefix="nepton-dual-write-") as directory:
+            database_path = str(Path(directory) / "dual-write.sqlite3")
+            with patch.object(bot, "DB_PATH", database_path), patch.object(
+                bot, "USE_POSTGRES", False
+            ):
+                bot.init_database()
+                self.assertTrue(bot.db_enqueue_updates(
+                    [(81001, "dual-chat", "hello from live inbox")], 81002
+                ))
+                with bot.db_connect() as db:
+                    legacy = db.execute(
+                        "SELECT id, update_id, chat_id, message_text FROM message_queue"
+                    ).fetchone()
+                    shadow = db.execute("""
+                        SELECT platform_queue_id, update_id, platform_chat_id, message_text
+                        FROM platform_message_queue
+                        WHERE platform_id='soroush'
+                    """).fetchone()
+                    self.assertEqual(
+                        (shadow["platform_queue_id"], shadow["update_id"],
+                         shadow["platform_chat_id"], shadow["message_text"]),
+                        (str(legacy["id"]), "81001", "dual-chat", "hello from live inbox"),
+                    )
+                    self.assertEqual(
+                        db.execute(
+                            "SELECT value FROM bot_state WHERE key='polling_offset'"
+                        ).fetchone()["value"], "81002"
+                    )
+                    self.assertEqual(
+                        db.execute(
+                            "SELECT cursor FROM platform_polling_state WHERE platform_id='soroush'"
+                        ).fetchone()["cursor"], "81002"
+                    )
+
+    def test_db_enqueue_without_next_offset_does_not_clear_platform_cursor(self):
+        with tempfile.TemporaryDirectory(prefix="nepton-dual-write-cursor-") as directory:
+            database_path = str(Path(directory) / "dual-write.sqlite3")
+            with patch.object(bot, "DB_PATH", database_path), patch.object(
+                bot, "USE_POSTGRES", False
+            ):
+                bot.init_database()
+                with bot.db_connect() as db:
+                    db.execute("""
+                        UPDATE platform_polling_state SET cursor='existing-cursor'
+                        WHERE platform_id='soroush'
+                    """)
+                self.assertTrue(bot.db_enqueue_updates(
+                    [(81003, "dual-chat", "message without cursor")], None
+                ))
+                with bot.db_connect() as db:
+                    self.assertEqual(
+                        db.execute(
+                            "SELECT cursor FROM platform_polling_state WHERE platform_id='soroush'"
+                        ).fetchone()["cursor"], "existing-cursor"
+                    )
+
+
 if __name__ == "__main__":
     unittest.main()

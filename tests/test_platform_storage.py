@@ -13,6 +13,7 @@ from platform_storage import (
     initialize_platform_delivery_storage,
     audit_platform_delivery_storage,
     audit_platform_state_storage,
+    mirror_soroush_inbox_batch_in_transaction,
 )
 
 
@@ -98,6 +99,69 @@ class PlatformStorageTests(unittest.TestCase):
         self.assertEqual(history[0]["entry_id"], "legacy:1")
         self.assertEqual(history[0]["content"], "hello")
         self.assertTrue(is_platform_feedback_pending(self.db, "soroush", "42"))
+
+
+    def test_legacy_platform_inbox_mirror_is_atomic_and_preserves_queue_ids(self):
+        initialize_platform_storage(self.db)
+        initialize_platform_delivery_storage(self.db)
+        self.db.commit()
+        self.db.execute("BEGIN")
+        self.db.execute("""
+            INSERT INTO processed_updates(update_id, processed_at) VALUES(101, 10.0)
+        """)
+        cur=self.db.execute("""
+            INSERT INTO message_queue(update_id,chat_id,message_text,queued_at)
+            VALUES(101,'chat-101','hello',10.0)
+        """)
+        queue_id=cur.lastrowid
+        self.db.execute("""
+            INSERT INTO bot_state(key,value) VALUES('polling_offset','102')
+            ON CONFLICT(key) DO UPDATE SET value=excluded.value
+        """)
+        mirror_soroush_inbox_batch_in_transaction(
+            self.db, [(101,10.0)], [(queue_id,101,'chat-101','hello',10.0)],
+            "102", 11.0,
+        )
+        self.db.commit()
+        row=self.db.execute("""
+            SELECT platform_queue_id,update_id,platform_chat_id,message_text
+            FROM platform_message_queue WHERE platform_id='soroush'
+        """).fetchone()
+        self.assertEqual(
+            (row["platform_queue_id"],row["update_id"],row["platform_chat_id"],row["message_text"]),
+            (str(queue_id),"101","chat-101","hello"),
+        )
+        self.assertEqual(get_platform_cursor(self.db,"soroush"),"102")
+
+    def test_legacy_platform_inbox_mirror_requires_outer_transaction(self):
+        initialize_platform_storage(self.db)
+        initialize_platform_delivery_storage(self.db)
+        with self.assertRaises(RuntimeError):
+            mirror_soroush_inbox_batch_in_transaction(
+                self.db, [], [], "opaque-next", 1.0,
+            )
+
+    def test_legacy_platform_inbox_mirror_failure_rolls_back_both_sides(self):
+        initialize_platform_storage(self.db)
+        initialize_platform_delivery_storage(self.db)
+        self.db.commit()
+        self.db.execute("BEGIN")
+        self.db.execute("INSERT INTO processed_updates(update_id,processed_at) VALUES(202,20)")
+        cur=self.db.execute("""
+            INSERT INTO message_queue(update_id,chat_id,message_text,queued_at)
+            VALUES(202,'chat-202','hello',20)
+        """)
+        self.db.execute("INSERT INTO bot_state(key,value) VALUES('polling_offset','203')")
+        with self.assertRaises(ValueError):
+            mirror_soroush_inbox_batch_in_transaction(
+                self.db, [(202,20)], [(cur.lastrowid,202,'chat-202',object(),20)],
+                "203", 21,
+            )
+        self.db.rollback()
+        self.assertIsNone(get_platform_cursor(self.db,"soroush"))
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM processed_updates").fetchone()[0],0)
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM message_queue").fetchone()[0],0)
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM platform_message_queue").fetchone()[0],0)
 
     def test_opaque_cursors_are_kept_separate_per_platform(self):
         initialize_platform_storage(self.db)

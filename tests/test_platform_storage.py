@@ -8,7 +8,7 @@ from platform_storage import (
     mark_platform_update_processed,
     platform_chat_key,
     set_platform_cursor,
-    set_platform_feedback_pending,
+    set_platform_feedback_pending,\n    initialize_platform_delivery_storage,
 )
 
 
@@ -33,6 +33,32 @@ class PlatformStorageTests(unittest.TestCase):
             "CREATE TABLE feedback_pending (chat_id TEXT PRIMARY KEY)"
         )
 
+        self.db.executescript("""
+            CREATE TABLE message_queue (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, update_id INTEGER,
+                chat_id TEXT NOT NULL, message_text TEXT NOT NULL, queued_at REAL NOT NULL,
+                attempts INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'pending',
+                retry_at REAL NOT NULL DEFAULT 0, last_error TEXT, response_plan TEXT,
+                response_index INTEGER NOT NULL DEFAULT 0, lease_until REAL NOT NULL DEFAULT 0,
+                locked_by TEXT, history_user TEXT, history_assistant TEXT,
+                clear_history INTEGER NOT NULL DEFAULT 0, feedback_action TEXT
+            );
+            CREATE TABLE delivery_outbox (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, queue_id INTEGER NOT NULL,
+                response_index INTEGER NOT NULL, chat_id TEXT NOT NULL, message_text TEXT NOT NULL,
+                reply_markup TEXT, status TEXT NOT NULL DEFAULT 'pending',
+                attempts INTEGER NOT NULL DEFAULT 0, created_at REAL NOT NULL,
+                updated_at REAL NOT NULL, last_error TEXT, UNIQUE(queue_id, response_index)
+            );
+            CREATE TABLE dead_letters (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, original_queue_id INTEGER,
+                update_id INTEGER, chat_id TEXT NOT NULL, message_text TEXT NOT NULL,
+                response_plan TEXT, response_index INTEGER NOT NULL DEFAULT 0,
+                attempts INTEGER NOT NULL, last_error TEXT, failed_at REAL NOT NULL,
+                status TEXT NOT NULL DEFAULT 'open', requeued_at REAL, requeued_queue_id INTEGER
+            );
+        """)
+    
     def tearDown(self):
         self.db.close()
 
@@ -110,5 +136,44 @@ class PlatformStorageTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             platform_chat_key("rubika", "")
         
+
+    def test_delivery_storage_preserves_uncertain_state_and_relationships(self):
+        self.db.execute("""
+            INSERT INTO message_queue(id, update_id, chat_id, message_text, queued_at,
+                attempts, status, retry_at, response_index, lease_until, clear_history)
+            VALUES(7, 101, '42', 'hello', 1, 2, 'processing', 0, 1, 99, 0)
+        """)
+        self.db.execute("""
+            INSERT INTO delivery_outbox(queue_id, response_index, chat_id, message_text,
+                status, attempts, created_at, updated_at, last_error)
+            VALUES(7, 1, '42', 'reply', 'uncertain', 1, 2, 3, 'timeout')
+        """)
+        self.db.execute("""
+            INSERT INTO dead_letters(id, original_queue_id, update_id, chat_id, message_text,
+                response_index, attempts, last_error, failed_at)
+            VALUES(9, 7, 101, '42', 'hello', 1, 3, 'ambiguous', 4)
+        """)
+        initialize_platform_delivery_storage(self.db)
+        initialize_platform_delivery_storage(self.db)
+        receipt = self.db.execute("""
+            SELECT status, last_error FROM platform_delivery_outbox
+            WHERE platform_id='soroush' AND platform_queue_id='7' AND response_index=1
+        """).fetchone()
+        self.assertEqual((receipt["status"], receipt["last_error"]), ("uncertain", "timeout"))
+        dead = self.db.execute("""
+            SELECT original_platform_queue_id FROM platform_dead_letters
+            WHERE platform_id='soroush' AND platform_dead_letter_id='9'
+        """).fetchone()
+        self.assertEqual(dead["original_platform_queue_id"], "7")
+        self.db.execute("UPDATE delivery_outbox SET status='sent' WHERE queue_id=7 AND response_index=1")
+        initialize_platform_delivery_storage(self.db)
+        self.assertEqual(self.db.execute("""
+            SELECT status FROM platform_delivery_outbox
+            WHERE platform_id='soroush' AND platform_queue_id='7' AND response_index=1
+        """).fetchone()["status"], "sent")
+        self.assertEqual(self.db.execute(
+            "SELECT COUNT(*) AS n FROM platform_delivery_outbox"
+        ).fetchone()["n"], 1)
+
 if __name__ == "__main__":
     unittest.main()

@@ -255,3 +255,19 @@ class PlatformInboxStorage:
             response_plan, lease_until, history_user, history_assistant,
             clear_history, feedback_action,
         )
+
+
+    def renew_claim(
+        self,
+        context: PlatformRuntimeContext,
+        queue_id: str,
+        worker_id: str,
+        lease_until: float,
+    ) -> bool:
+        from platform_storage import renew_platform_claim
+
+        if not isinstance(context, PlatformRuntimeContext):
+            raise TypeError("context must be a PlatformRuntimeContext")
+        return renew_platform_claim(
+            self._db, context.platform_id, queue_id, worker_id, lease_until
+        )

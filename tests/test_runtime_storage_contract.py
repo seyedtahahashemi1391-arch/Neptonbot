@@ -442,3 +442,39 @@ class PlatformInboxAdapterTests(unittest.TestCase):
                 [{"chat_id": "chat", "text": "hello"}], 123.0,
                 feedback_action="delete",
             )
+
+
+    def test_claim_renewal_requires_current_worker_and_processing_state(self):
+        import time
+        now = time.time()
+        self.db.execute("""
+            INSERT INTO platform_message_queue(
+                platform_id, platform_queue_id, status, locked_by, lease_until
+            ) VALUES('rubika', 'q-lease', 'processing', 'worker-1', ?)
+        """, (now + 10,))
+        self.db.commit()
+        self.assertTrue(self.storage.renew_claim(
+            self.context, "q-lease", "worker-1", now + 120
+        ))
+        row = self.db.execute("""
+            SELECT lease_until FROM platform_message_queue
+            WHERE platform_id='rubika' AND platform_queue_id='q-lease'
+        """).fetchone()
+        self.assertEqual(row["lease_until"], now + 120)
+        self.db.commit()
+        self.assertFalse(self.storage.renew_claim(
+            self.context, "q-lease", "worker-old", now + 180
+        ))
+        self.assertFalse(self.storage.renew_claim(
+            PlatformRuntimeContext("soroush"), "q-lease", "worker-1", now + 180
+        ))
+
+    def test_claim_renewal_rejects_non_future_or_invalid_lease(self):
+        import time
+        now = time.time()
+        for value in (True, float("inf"), float("nan"), now - 1):
+            with self.subTest(lease_until=value):
+                with self.assertRaises(ValueError):
+                    self.storage.renew_claim(
+                        self.context, "q-missing", "worker-1", value
+                    )

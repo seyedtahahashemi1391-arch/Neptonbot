@@ -42,6 +42,9 @@ class _MinimalStorage:
     ):
         return True
 
+    def advance_response(self, context, queue_id, worker_id, response_index):
+        return True
+
     def complete_item(self, context, queue_id, worker_id):
         return True
 

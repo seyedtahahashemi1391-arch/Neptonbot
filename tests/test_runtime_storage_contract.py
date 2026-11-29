@@ -674,3 +674,59 @@ class PlatformInboxAdapterTests(unittest.TestCase):
         self.assertEqual(queue["status"],"blocked")
         self.assertIsNone(queue["locked_by"])
         self.assertEqual(receipt["status"],"uncertain")
+
+
+    def test_advance_response_requires_sent_receipt_and_current_worker(self):
+        import json
+        self.db.execute("""
+            INSERT INTO platform_message_queue(
+                platform_id,platform_queue_id,platform_chat_id,queued_at,status,
+                locked_by,response_plan,response_index
+            ) VALUES('rubika','q-advance','chat',1,'processing','worker-1',?,0)
+        """,(json.dumps([
+            {"chat_id":"chat","text":"one"},
+            {"chat_id":"chat","text":"two"},
+        ]),))
+        self.db.execute("""
+            INSERT INTO platform_delivery_outbox(
+                platform_id,platform_queue_id,response_index,platform_chat_id,
+                message_text,status,created_at,updated_at
+            ) VALUES('rubika','q-advance',0,'chat','one','pending',1,1)
+        """)
+        self.db.commit()
+        self.assertFalse(self.storage.advance_response(self.context,"q-advance","worker-1",0))
+        self.assertFalse(self.storage.advance_response(self.context,"q-advance","worker-old",0))
+        self.db.execute("""
+            UPDATE platform_delivery_outbox SET status='sent'
+            WHERE platform_id='rubika' AND platform_queue_id='q-advance' AND response_index=0
+        """)
+        self.db.commit()
+        self.assertTrue(self.storage.advance_response(self.context,"q-advance","worker-1",0))
+        row=self.db.execute("""
+            SELECT response_index FROM platform_message_queue
+            WHERE platform_id='rubika' AND platform_queue_id='q-advance'
+        """).fetchone()
+        self.assertEqual(row["response_index"],1)
+        self.assertFalse(self.storage.advance_response(self.context,"q-advance","worker-1",0))
+        self.assertFalse(self.storage.advance_response(self.context,"q-advance","worker-1",1))
+
+    def test_advance_response_is_platform_scoped_and_validates_index(self):
+        import json
+        self.db.execute("""
+            INSERT INTO platform_message_queue(
+                platform_id,platform_queue_id,platform_chat_id,queued_at,status,
+                locked_by,response_plan,response_index
+            ) VALUES('rubika','q-advance-scope','chat',1,'processing','worker-1',?,0)
+        """,(json.dumps([{"chat_id":"chat","text":"one"}]),))
+        self.db.execute("""
+            INSERT INTO platform_delivery_outbox(
+                platform_id,platform_queue_id,response_index,platform_chat_id,
+                message_text,status,created_at,updated_at
+            ) VALUES('rubika','q-advance-scope',0,'chat','one','sent',1,1)
+        """)
+        self.db.commit()
+        self.assertFalse(self.storage.advance_response(
+            PlatformRuntimeContext("soroush"),"q-advance-scope","worker-1",0
+        ))
+        with self.assertRaises(ValueError):
+            self.storage.advance_response(self.context,"q-advance-scope","worker-1",True)

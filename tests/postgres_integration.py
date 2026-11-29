@@ -982,6 +982,17 @@ class PostgreSQLIntegrationTests(unittest.TestCase):
             db.execute("DELETE FROM message_queue WHERE id=?", (queue_id,))
             db.execute("DELETE FROM platform_processed_updates WHERE platform_id='soroush' AND update_id=?", (str(update_id),))
             db.execute("DELETE FROM processed_updates WHERE update_id=?", (update_id,))
+            # Initialization may have imported outbox fixtures that earlier
+            # tests later removed from the legacy table. Restore exact parity.
+            db.execute("""
+                DELETE FROM platform_delivery_outbox
+                WHERE platform_id='soroush'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM delivery_outbox l
+                      WHERE CAST(l.queue_id AS TEXT)=platform_delivery_outbox.platform_queue_id
+                        AND l.response_index=platform_delivery_outbox.response_index
+                  )
+            """)
 
 
 if __name__ == "__main__":

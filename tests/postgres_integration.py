@@ -995,5 +995,79 @@ class PostgreSQLIntegrationTests(unittest.TestCase):
             """)
 
 
+
+    def test_live_delivery_transition_dual_write_on_postgres(self):
+        from platform_storage import (
+            initialize_platform_delivery_storage, initialize_platform_storage,
+            mirror_soroush_inbox_batch_in_transaction,
+        )
+        with bot.db_connect() as db:
+            initialize_platform_storage(db)
+            initialize_platform_delivery_storage(db)
+            db.commit()
+            db.execute("BEGIN")
+            update_id = int(time.time() * 1000) % 2000000000
+            chat_id = self._chat_id("delivery-transition-dual")
+            db.execute(
+                "INSERT INTO processed_updates(update_id,processed_at) VALUES(?,?)",
+                (update_id, time.time()),
+            )
+            cur = db.execute("""
+                INSERT INTO message_queue(update_id,chat_id,message_text,queued_at)
+                VALUES(?,?,?,?) RETURNING id
+            """, (update_id, chat_id, "question", time.time()))
+            queue_id = cur.fetchone()["id"]
+            mirror_soroush_inbox_batch_in_transaction(
+                db, [(update_id, time.time())],
+                [(queue_id, update_id, chat_id, "question", time.time())],
+                None, time.time(),
+            )
+            db.execute("""
+                UPDATE message_queue SET status='processing', locked_by='pg-delivery-worker'
+                WHERE id=?
+            """, (queue_id,))
+            db.execute("""
+                UPDATE platform_message_queue SET status='processing', locked_by='pg-delivery-worker'
+                WHERE platform_id='soroush' AND platform_queue_id=?
+            """, (str(queue_id),))
+            db.commit()
+
+        self.assertTrue(bot.db_prepare_response_plan(
+            queue_id, "pg-delivery-worker",
+            [{"chat_id": chat_id, "text": "answer"}],
+            history_user="question", history_assistant="answer",
+        ))
+        self.assertTrue(bot.db_mark_delivery_sending(queue_id, 0))
+        self.assertTrue(bot.db_mark_delivery_sent(queue_id, 0))
+        self.assertTrue(bot.db_advance_response(queue_id, "pg-delivery-worker", 0))
+        with bot.db_connect() as db:
+            shadow = db.execute("""
+                SELECT status, attempts FROM platform_delivery_outbox
+                WHERE platform_id='soroush' AND platform_queue_id=? AND response_index=0
+            """, (str(queue_id),)).fetchone()
+            self.assertEqual((shadow["status"], shadow["attempts"]), ("sent", 1))
+            self.assertEqual(
+                db.execute("""
+                    SELECT response_index FROM platform_message_queue
+                    WHERE platform_id='soroush' AND platform_queue_id=?
+                """, (str(queue_id),)).fetchone()["response_index"], 1
+            )
+            db.execute("DELETE FROM platform_delivery_outbox WHERE platform_id='soroush' AND platform_queue_id=?", (str(queue_id),))
+            db.execute("DELETE FROM delivery_outbox WHERE queue_id=?", (queue_id,))
+            db.execute("DELETE FROM platform_message_queue WHERE platform_id='soroush' AND platform_queue_id=?", (str(queue_id),))
+            db.execute("DELETE FROM message_queue WHERE id=?", (queue_id,))
+            db.execute("DELETE FROM platform_processed_updates WHERE platform_id='soroush' AND update_id=?", (str(update_id),))
+            db.execute("DELETE FROM processed_updates WHERE update_id=?", (update_id,))
+            db.execute("""
+                DELETE FROM platform_delivery_outbox
+                WHERE platform_id='soroush'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM delivery_outbox l
+                      WHERE CAST(l.queue_id AS TEXT)=platform_delivery_outbox.platform_queue_id
+                        AND l.response_index=platform_delivery_outbox.response_index
+                  )
+            """)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

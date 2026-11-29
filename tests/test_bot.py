@@ -1115,6 +1115,8 @@ class DatabaseWorkflowTests(unittest.TestCase):
             history_user="سلام",
             history_assistant="سلام!",
         ))
+        self.assertTrue(bot.db_mark_delivery_sending(item["id"], 0))
+        self.assertTrue(bot.db_mark_delivery_sent(item["id"], 0))
         self.assertTrue(bot.db_advance_response(item["id"], "unit-test-worker", 0))
         self.assertTrue(bot.db_finish_message(item["id"], "unit-test-worker"))
 
@@ -1639,6 +1641,73 @@ class LiveResponsePlanDualWriteTests(unittest.TestCase):
                         WHERE platform_id='soroush' AND platform_queue_id=?
                     """, (str(claimed["id"]),)).fetchone()
                     self.assertIsNone(shadow["response_plan"])
+
+
+
+class LiveDeliveryTransitionDualWriteTests(unittest.TestCase):
+    def _setup(self, directory, update_id):
+        path = str(Path(directory) / "delivery-dual-write.sqlite3")
+        with patch.object(bot, "DB_PATH", path), patch.object(bot, "USE_POSTGRES", False):
+            bot.init_database()
+        with patch.object(bot, "DB_PATH", path), patch.object(bot, "USE_POSTGRES", False):
+            self.assertTrue(bot.db_enqueue_updates(
+                [(update_id, "delivery-chat", "question")], update_id + 1
+            ))
+            claimed = bot.db_claim_next_message(f"worker-{update_id}")
+            self.assertIsNotNone(claimed)
+            self.assertTrue(bot.db_prepare_response_plan(
+                claimed["id"], f"worker-{update_id}",
+                [{"chat_id": "delivery-chat", "text": "answer"}],
+                history_user="question", history_assistant="answer",
+            ))
+        return path, claimed, f"worker-{update_id}"
+
+    def test_delivery_state_transitions_and_response_advance_are_mirrored(self):
+        with tempfile.TemporaryDirectory(prefix="nepton-delivery-dual-") as directory:
+            path, claimed, worker_id = self._setup(directory, 84001)
+            with patch.object(bot, "DB_PATH", path), patch.object(bot, "USE_POSTGRES", False):
+                queue_id = claimed["id"]
+                self.assertTrue(bot.db_mark_delivery_sending(queue_id, 0))
+                self.assertTrue(bot.db_mark_delivery_sent(queue_id, 0))
+                self.assertTrue(bot.db_advance_response(queue_id, worker_id, 0))
+                with bot.db_connect() as db:
+                    legacy = db.execute(
+                        "SELECT status, attempts FROM delivery_outbox WHERE queue_id=? AND response_index=0",
+                        (queue_id,),
+                    ).fetchone()
+                    shadow = db.execute("""
+                        SELECT status, attempts FROM platform_delivery_outbox
+                        WHERE platform_id='soroush' AND platform_queue_id=? AND response_index=0
+                    """, (str(queue_id),)).fetchone()
+                    self.assertEqual((legacy["status"], legacy["attempts"]), ("sent", 1))
+                    self.assertEqual((shadow["status"], shadow["attempts"]), ("sent", 1))
+                    self.assertEqual(
+                        db.execute(
+                            "SELECT response_index FROM platform_message_queue "
+                            "WHERE platform_id='soroush' AND platform_queue_id=?",
+                            (str(queue_id),),
+                        ).fetchone()["response_index"], 1
+                    )
+
+    def test_delivery_transition_fails_closed_if_platform_receipt_is_missing(self):
+        with tempfile.TemporaryDirectory(prefix="nepton-delivery-missing-") as directory:
+            path, claimed, _worker_id = self._setup(directory, 84003)
+            with patch.object(bot, "DB_PATH", path), patch.object(bot, "USE_POSTGRES", False):
+                queue_id = claimed["id"]
+                self.assertTrue(bot.db_mark_delivery_sending(queue_id, 0))
+                with bot.db_connect() as db:
+                    db.execute("""
+                        DELETE FROM platform_delivery_outbox
+                        WHERE platform_id='soroush' AND platform_queue_id=? AND response_index=0
+                    """, (str(queue_id),))
+                self.assertFalse(bot.db_mark_delivery_sent(queue_id, 0))
+                with bot.db_connect() as db:
+                    self.assertEqual(
+                        db.execute(
+                            "SELECT status FROM delivery_outbox WHERE queue_id=? AND response_index=0",
+                            (queue_id,),
+                        ).fetchone()["status"], "sending"
+                    )
 
 
 if __name__ == "__main__":

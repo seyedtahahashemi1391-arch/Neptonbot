@@ -140,9 +140,13 @@ class SoroushPlusAdapter:
             text=text if isinstance(text, str) else str(text),
         )
 
-    def fetch_updates(self, offset: int | None = None) -> UpdateBatch:
+    def fetch_raw_updates(self, offset: int | None = None) -> Any:
+        """Return the provider envelope unchanged for legacy-safe core parsing."""
         payload = {"offset": offset} if offset is not None else {}
-        data = self._request("getUpdates", payload)
+        return self._request("getUpdates", payload)
+
+    def fetch_updates(self, offset: int | None = None) -> UpdateBatch:
+        data = self.fetch_raw_updates(offset)
         updates = self._updates_from_response(data)
         normalized = tuple(
             message
@@ -172,9 +176,7 @@ class SoroushPlusAdapter:
         if reply_markup is not None:
             payload["reply_markup"] = reply_markup
         result = self._request("sendMessage", payload)
-        if not self._is_success(result):
-            raise AdapterError("Soroush did not confirm sendMessage success")
-        return True
+        return bool(self._is_success(result))
 
     def register_commands(self, commands: Sequence[Mapping[str, str]]) -> bool:
         result = self._request("setMyCommands", {"commands": list(commands)})

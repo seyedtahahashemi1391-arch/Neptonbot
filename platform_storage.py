@@ -473,6 +473,56 @@ def transition_platform_delivery(
 PLATFORM_MAX_HISTORY_MESSAGES = 40
 
 
+def advance_platform_response(
+    db: Any,
+    platform_id: str,
+    queue_id: str | int,
+    worker_id: str,
+    response_index: int,
+) -> bool:
+    """Advance the response cursor after its matching receipt is durably sent."""
+    platform_id = _platform_id(platform_id)
+    queue_id = _platform_queue_id(queue_id)
+    if not isinstance(worker_id, str) or not worker_id or len(worker_id) > 256:
+        raise ValueError("worker_id must contain 1..256 characters")
+    if isinstance(response_index, bool) or not isinstance(response_index, int) or response_index < 0:
+        raise ValueError("response_index must be a non-negative integer")
+
+    with platform_transaction(db):
+        suffix = " FOR UPDATE" if getattr(db, "is_postgres", False) else ""
+        row = db.execute("""
+            SELECT response_index, response_plan
+            FROM platform_message_queue
+            WHERE platform_id = ? AND platform_queue_id = ?
+              AND status = 'processing' AND locked_by = ?
+        """ + suffix, (platform_id, queue_id, worker_id)).fetchone()
+        if row is None or int(row["response_index"] or 0) != response_index:
+            return False
+        if row["response_plan"] is None:
+            return False
+        try:
+            plan = json.loads(row["response_plan"])
+        except (TypeError, ValueError) as exc:
+            raise RuntimeError("Stored platform response plan is invalid JSON") from exc
+        if not isinstance(plan, list) or response_index >= len(plan):
+            return False
+        receipt = db.execute("""
+            SELECT status FROM platform_delivery_outbox
+            WHERE platform_id = ? AND platform_queue_id = ? AND response_index = ?
+        """, (platform_id, queue_id, response_index)).fetchone()
+        if receipt is None or receipt["status"] != "sent":
+            return False
+        changed = db.execute("""
+            UPDATE platform_message_queue
+            SET response_index = response_index + 1
+            WHERE platform_id = ? AND platform_queue_id = ?
+              AND status = 'processing' AND locked_by = ?
+              AND response_index = ?
+        """, (platform_id, queue_id, worker_id, response_index)).rowcount
+        return changed == 1
+
+
+
 def complete_platform_item(
     db: Any, platform_id: str, queue_id: str | int, worker_id: str
 ) -> bool:

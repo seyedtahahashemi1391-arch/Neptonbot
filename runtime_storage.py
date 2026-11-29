@@ -89,6 +89,13 @@ class PlatformRuntimeStorage(Protocol):
         """Use compare-and-set transitions; uncertain must never return to pending."""
         ...
 
+    def advance_response(
+        self, context: PlatformRuntimeContext, queue_id: str, worker_id: str,
+        response_index: int,
+    ) -> bool:
+        """Advance only after the current outbox receipt is durably sent."""
+        ...
+
     def complete_item(
         self, context: PlatformRuntimeContext, queue_id: str, worker_id: str
     ) -> bool:
@@ -127,11 +134,11 @@ class PlatformRuntimeStorage(Protocol):
 
 
 class PlatformInboxStorage:
-    """Concrete, provider-neutral adapter for atomic inbox persistence.
+    """Concrete provider-neutral adapter for platform-scoped runtime storage.
 
-    This is the first implemented vertical slice of PlatformRuntimeStorage;
-    it intentionally does not claim to implement queue or delivery methods.
-    The caller must hold the exclusive polling lease for this platform.
+    The caller must hold the exclusive polling lease for inbox writes and the
+    current worker claim for queue lifecycle operations. This adapter is not
+    connected to the production runtime until a separately reviewed cutover.
     """
 
     def __init__(self, db: Any) -> None:
@@ -175,6 +182,18 @@ class PlatformInboxStorage:
         )
         return True
 
+
+    def advance_response(
+        self, context: PlatformRuntimeContext, queue_id: str, worker_id: str,
+        response_index: int,
+    ) -> bool:
+        from platform_storage import advance_platform_response
+
+        if not isinstance(context, PlatformRuntimeContext):
+            raise TypeError("context must be a PlatformRuntimeContext")
+        return advance_platform_response(
+            self._db, context.platform_id, queue_id, worker_id, response_index
+        )
 
     def complete_item(
         self, context: PlatformRuntimeContext, queue_id: str, worker_id: str

@@ -6,7 +6,9 @@ has concrete SQLite/PostgreSQL implementations and integration coverage.
 """
 from __future__ import annotations
 
+import math
 import re
+import time
 from dataclasses import dataclass
 from typing import Any, Mapping, Protocol, Sequence, runtime_checkable
 
@@ -119,3 +121,53 @@ class PlatformRuntimeStorage(Protocol):
         self, context: PlatformRuntimeContext, chat_id: str, pending: bool
     ) -> None:
         ...
+
+
+class PlatformInboxStorage:
+    """Concrete, provider-neutral adapter for atomic inbox persistence.
+
+    This is the first implemented vertical slice of PlatformRuntimeStorage;
+    it intentionally does not claim to implement queue or delivery methods.
+    The caller must hold the exclusive polling lease for this platform.
+    """
+
+    def __init__(self, db: Any) -> None:
+        self._db = db
+
+    def persist_inbox_batch(
+        self,
+        context: PlatformRuntimeContext,
+        updates: Sequence[Mapping[str, Any]],
+        next_cursor: str | None,
+    ) -> bool:
+        from platform_storage import persist_platform_inbox_batch
+
+        if not isinstance(context, PlatformRuntimeContext):
+            raise TypeError("context must be a PlatformRuntimeContext")
+        if isinstance(updates, (str, bytes)) or not isinstance(updates, Sequence):
+            raise ValueError("updates must be a sequence of mappings")
+
+        normalized: list[tuple[str | int, float]] = []
+        for item in updates:
+            if not isinstance(item, Mapping):
+                raise ValueError("each update must be a mapping")
+            update_id = item.get("update_id")
+            processed_at = item.get("processed_at")
+            if isinstance(update_id, bool) or not isinstance(update_id, (str, int)):
+                raise ValueError("update_id must be a string or integer")
+            if not update_id and update_id != 0:
+                raise ValueError("update_id cannot be empty")
+            if isinstance(processed_at, bool) or not isinstance(processed_at, (int, float)):
+                raise ValueError("processed_at must be numeric")
+            if not math.isfinite(float(processed_at)):
+                raise ValueError("processed_at must be finite")
+            normalized.append((update_id, float(processed_at)))
+
+        persist_platform_inbox_batch(
+            self._db,
+            context.platform_id,
+            normalized,
+            next_cursor,
+            time.time(),
+        )
+        return True

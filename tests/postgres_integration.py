@@ -298,6 +298,43 @@ class PostgreSQLIntegrationTests(unittest.TestCase):
 
 
 
+    def test_concrete_platform_inbox_adapter_on_postgres(self):
+        from platform_storage import get_platform_cursor
+        from runtime_storage import PlatformInboxStorage, PlatformRuntimeContext
+
+        platform_id = f"adapter{self.suffix[:8]}"
+        context = PlatformRuntimeContext(platform_id)
+        with bot.db_connect() as db:
+            storage = PlatformInboxStorage(db)
+            self.assertTrue(storage.persist_inbox_batch(
+                context,
+                [
+                    {"update_id": "adapter-update-A", "processed_at": 20.0},
+                    {"update_id": "adapter-update-B", "processed_at": 21.0},
+                    {"update_id": "adapter-update-A", "processed_at": 22.0},
+                ],
+                "provider/adapter/cursor-B",
+            ))
+            self.assertEqual(get_platform_cursor(db, platform_id), "provider/adapter/cursor-B")
+            with self.assertRaises(ValueError):
+                storage.persist_inbox_batch(
+                    context,
+                    [
+                        {"update_id": "adapter-update-C", "processed_at": 23.0},
+                        {"update_id": True, "processed_at": 24.0},
+                    ],
+                    "must-not-advance",
+                )
+            self.assertEqual(get_platform_cursor(db, platform_id), "provider/adapter/cursor-B")
+            count = db.execute(
+                "SELECT COUNT(*) AS n FROM platform_processed_updates WHERE platform_id = ?",
+                (platform_id,),
+            ).fetchone()["n"]
+            self.assertEqual(count, 2)
+            db.execute("DELETE FROM platform_processed_updates WHERE platform_id = ?", (platform_id,))
+            db.execute("DELETE FROM platform_polling_state WHERE platform_id = ?", (platform_id,))
+
+
     def test_platform_inbox_batch_is_atomic_on_postgres(self):
         from platform_storage import (
             get_platform_cursor,

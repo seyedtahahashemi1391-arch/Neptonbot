@@ -585,7 +585,7 @@ class PlatformInboxAdapterTests(unittest.TestCase):
             WHERE platform_id='rubika' AND platform_chat_id='chat-1'
             ORDER BY created_at,entry_id
         """).fetchall()
-        self.assertEqual([(x["role"],x["content"]) for x in history],[("assistant","answer"),("user","question")])
+        self.assertEqual([(x["role"],x["content"]) for x in history],[("user","question"),("assistant","answer")])
         self.assertEqual(self.db.execute("""
             SELECT COUNT(*) n FROM platform_feedback_pending
             WHERE platform_id='rubika' AND platform_chat_id='chat-1'

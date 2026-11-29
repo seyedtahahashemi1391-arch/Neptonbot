@@ -11,6 +11,7 @@ from platform_storage import (
     set_platform_feedback_pending,
     initialize_platform_delivery_storage,
     audit_platform_delivery_storage,
+    audit_platform_state_storage,
 )
 
 
@@ -210,6 +211,57 @@ class PlatformStorageTests(unittest.TestCase):
             WHERE platform_id='soroush' AND platform_queue_id='17' AND response_index=0
         """)
         self.assertTrue(audit_platform_delivery_storage(self.db)["ok"])
+
+
+    def test_full_state_preflight_detects_parity_and_blocks_ambiguous_delivery(self):
+        self.db.execute("INSERT INTO bot_state(key, value) VALUES('polling_offset', '123')")
+        self.db.execute("INSERT INTO processed_updates(update_id, processed_at) VALUES(9, 10.5)")
+        self.db.execute("""
+            INSERT INTO conversation_history(chat_id, role, content, created_at)
+            VALUES('42', 'user', 'hello', 11.5)
+        """)
+        self.db.execute("INSERT INTO feedback_pending(chat_id) VALUES('42')")
+        self.db.execute("""
+            INSERT INTO message_queue(id, update_id, chat_id, message_text, queued_at,
+                status, retry_at)
+            VALUES(7, 101, '42', 'queued', 12, 'pending', 0)
+        """)
+        self.db.execute("""
+            INSERT INTO delivery_outbox(queue_id, response_index, chat_id, message_text,
+                status, attempts, created_at, updated_at, last_error)
+            VALUES(7, 0, '42', 'reply', 'uncertain', 1, 13, 14, 'timeout')
+        """)
+        self.db.execute("""
+            INSERT INTO dead_letters(id, original_queue_id, update_id, chat_id,
+                message_text, attempts, failed_at)
+            VALUES(9, 7, 101, '42', 'failed', 2, 15)
+        """)
+        initialize_platform_storage(self.db)
+        initialize_platform_delivery_storage(self.db)
+
+        report = audit_platform_state_storage(self.db)
+        self.assertTrue(report["ok"], report)
+        self.assertFalse(report["cutover_safe"])
+        self.assertIn("queue_not_drained", report["blockers"])
+        self.assertIn("ambiguous_delivery_requires_manual_reconciliation", report["blockers"])
+        self.assertIn("open_dead_letters_require_review", report["blockers"])
+        self.assertEqual(report["state"]["runtime_quiescence"]["ambiguous_outbox_rows"], 1)
+
+    def test_full_state_preflight_detects_history_and_feedback_drift(self):
+        initialize_platform_storage(self.db)
+        initialize_platform_delivery_storage(self.db)
+        self.db.execute("""
+            INSERT INTO conversation_history(chat_id, role, content, created_at)
+            VALUES('42', 'user', 'hello', 11.5)
+        """)
+        self.db.execute("""
+            INSERT INTO platform_conversation_history(
+                platform_id, platform_chat_id, entry_id, role, content, created_at
+            ) VALUES('soroush', 'wrong-chat', 'legacy:1', 'user', 'changed', 11.5)
+        """)
+        report = audit_platform_state_storage(self.db)
+        self.assertFalse(report["ok"])
+        self.assertIn("conversation_history_mismatch", report["blockers"])
 
 if __name__ == "__main__":
     unittest.main()

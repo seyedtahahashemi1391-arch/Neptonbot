@@ -15,6 +15,7 @@ import requests
 from requests.adapters import HTTPAdapter
 from flask import Flask, jsonify
 import sentry_sdk
+from platform_adapters import SoroushPlusAdapter
 from sentry_sdk import metrics as sentry_metrics
 from sentry_sdk.integrations.logging import LoggingIntegration
 
@@ -59,7 +60,7 @@ if AI_MODE not in {"auto", "cloudflare", "rules"}:
     AI_MODE = "auto"
 AI_CIRCUIT_FAILURE_THRESHOLD = _env_int("NEPTON_AI_CIRCUIT_FAILURES", 3, 1, 10)
 AI_CIRCUIT_COOLDOWN = _env_int("NEPTON_AI_CIRCUIT_COOLDOWN", 60, 15, 600)
-VERSION = "3.3.23"
+VERSION = "3.3.24"
 ADMIN_CHAT_ID = os.getenv("NEPTON_ADMIN_CHAT_ID", "").strip()
 
 SOROUSH_API = f"https://api.splus.ir/bot{BOT_TOKEN}"
@@ -2464,6 +2465,23 @@ def api_result_is_success(result):
     return isinstance(result, list)
 
 
+_soroush_adapter = None
+_soroush_adapter_lock = threading.Lock()
+
+
+def get_soroush_adapter():
+    """Return the shared Soroush adapter without changing transport semantics."""
+    global _soroush_adapter
+    if _soroush_adapter is None:
+        with _soroush_adapter_lock:
+            if _soroush_adapter is None:
+                _soroush_adapter = SoroushPlusAdapter(
+                    request=soroush_request,
+                    is_success=api_result_is_success,
+                )
+    return _soroush_adapter
+
+
 def register_bot_commands():
     commands = [
         {"command": "start", "description": "شروع"},
@@ -2477,7 +2495,7 @@ def register_bot_commands():
         {"command": "reset", "description": "پاک کردن حافظه گفتگو"},
     ]
     try:
-        result = soroush_request("setMyCommands", {"commands": commands})
+        result = get_soroush_adapter().register_commands(commands)
         if not api_result_is_success(result):
             logger.warning("Could not register bot commands")
             return False
@@ -2519,8 +2537,8 @@ def send_one_message(chat_id, text, reply_markup=None):
         raise PermanentAPIError("Refusing to send an empty message")
     payload = {"chat_id": str(chat_id), "text": text}
     if reply_markup is not None:        payload["reply_markup"] = reply_markup
-    result = soroush_request("sendMessage", payload)
-    if not api_result_is_success(result):
+    sent = get_soroush_adapter().send_message(chat_id, text, reply_markup)
+    if not sent:
         raise RetryableDeliveryError("Soroush did not confirm sendMessage success")
     return True
 
@@ -3366,7 +3384,7 @@ def polling_loop():
 
             payload = {"offset": offset} if offset is not None else {}
             started = time.perf_counter()
-            data = soroush_request("getUpdates", payload)
+            data = get_soroush_adapter().fetch_raw_updates(offset)
             logger.debug("TIMING get_updates_ms=%.0f", (time.perf_counter() - started) * 1000)
 
             if _runtime_lease_lost.is_set():

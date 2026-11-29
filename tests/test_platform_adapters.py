@@ -1,6 +1,9 @@
 import unittest
 
-from platform_adapters import (\n    AdapterError, AdapterCapabilities, RubikaAdapter, SoroushPlusAdapter,\n    platform_scoped_key, validate_adapter,\n)
+from platform_adapters import (
+    AdapterError, AdapterCapabilities, RubikaAdapter, SoroushPlusAdapter,
+    platform_scoped_key, validate_adapter,
+)
 
 
 class FakeTransport:

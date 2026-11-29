@@ -1255,5 +1255,49 @@ class DatabaseWorkflowTests(unittest.TestCase):
         self.assertEqual(metric.call_args_list[1].args, ("neptonbot.poll.error", 1))
 
 
+
+class PlatformAdapterRuntimeIntegrationTests(unittest.TestCase):
+    def test_send_one_message_delegates_to_soroush_adapter(self):
+        calls = []
+        adapter = SimpleNamespace(
+            send_message=lambda chat_id, text, markup: calls.append(
+                (chat_id, text, markup)
+            ) or True
+        )
+        with patch.object(bot, "get_soroush_adapter", return_value=adapter):
+            self.assertTrue(bot.send_one_message("chat-1", "hello", {"keyboard": []}))
+        self.assertEqual(calls, [("chat-1", "hello", {"keyboard": []})])
+
+    def test_send_one_message_preserves_retryable_rejection(self):
+        adapter = SimpleNamespace(send_message=lambda *_args: False)
+        with patch.object(bot, "get_soroush_adapter", return_value=adapter):
+            with self.assertRaises(bot.RetryableDeliveryError):
+                bot.send_one_message("chat-1", "hello")
+
+    def test_command_registration_delegates_and_returns_adapter_result(self):
+        calls = []
+        adapter = SimpleNamespace(
+            register_commands=lambda commands: calls.append(commands) or True
+        )
+        with patch.object(bot, "get_soroush_adapter", return_value=adapter):
+            self.assertTrue(bot.register_bot_commands())
+        self.assertEqual(calls, [[
+            {"command": "start", "description": "شروع"},
+            {"command": "help", "description": "راهنمای ربات"},
+            {"command": "feedback", "description": bot.FEEDBACK_COMMAND_DESCRIPTION},
+            {"command": "cancel", "description": "لغو ارسال نظر"},
+            {"command": "search", "description": "جست‌وجوی وب"},
+            {"command": "weather", "description": "هواشناسی"},
+            {"command": "market", "description": "قیمت‌های بازار ایران"},
+            {"command": "admin", "description": "وضعیت مدیریتی ربات"},
+            {"command": "reset", "description": "پاک کردن حافظه گفتگو"},
+        ]])
+
+    def test_command_registration_reports_adapter_rejection(self):
+        adapter = SimpleNamespace(register_commands=lambda _commands: False)
+        with patch.object(bot, "get_soroush_adapter", return_value=adapter):
+            self.assertFalse(bot.register_bot_commands())
+
+
 if __name__ == "__main__":
     unittest.main()

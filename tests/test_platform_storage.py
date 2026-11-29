@@ -136,6 +136,7 @@ class PlatformStorageTests(unittest.TestCase):
     def test_legacy_platform_inbox_mirror_requires_outer_transaction(self):
         initialize_platform_storage(self.db)
         initialize_platform_delivery_storage(self.db)
+        self.db.commit()
         with self.assertRaises(RuntimeError):
             mirror_soroush_inbox_batch_in_transaction(
                 self.db, [], [], "opaque-next", 1.0,

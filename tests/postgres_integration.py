@@ -368,5 +368,14 @@ class PostgreSQLIntegrationTests(unittest.TestCase):
             """, (str(dead["id"]),)).fetchone()
             self.assertEqual(dead_row["original_platform_queue_id"], str(qid))
 
+
+    def test_platform_delivery_audit_matches_postgres_shadow_rows(self):
+        from platform_storage import (
+            initialize_platform_delivery_storage,
+            audit_platform_delivery_storage,
+        )
+        with bot.db_connect() as db:
+            report = audit_platform_delivery_storage(db, "soroush")
+            self.assertTrue(report["ok"], report)
 if __name__ == "__main__":
     unittest.main(verbosity=2)

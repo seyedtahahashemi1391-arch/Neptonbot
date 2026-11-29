@@ -176,3 +176,18 @@ receipts are copied verbatim and never converted into retryable pending sends.
 Runtime cutover remains a separate gate requiring coherent migration of
 polling cursors, deduplication, queue, outbox, dead letters, history, feedback,
 and runtime ownership, with rollback and reconciliation.
+
+
+## Phase 20D: read-only delivery reconciliation gate
+
+`audit_platform_delivery_storage(db, platform_id="soroush")` compares the
+legacy queue, outbox, and dead-letter rows with their platform-scoped shadow
+copies. It reports per-table legacy/shadow counts, missing rows, unexpected
+shadow rows, and field-level mismatches. It is read-only and does not repair,
+retry, or otherwise mutate delivery state.
+
+A successful audit is necessary but not sufficient for runtime cutover. It
+must be run while writes are quiesced or under a consistent database snapshot;
+otherwise concurrent queue transitions can create transient differences.
+The audit deliberately treats all receipt statuses as data, including
+`sending` and `uncertain`. No runtime routing is changed in this phase.

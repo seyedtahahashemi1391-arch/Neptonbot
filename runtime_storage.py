@@ -114,6 +114,40 @@ class PlatformRuntimeStorage(Protocol):
     ) -> Mapping[str, Any] | None:
         ...
 
+    def complete_item(
+        self, context: PlatformRuntimeContext, queue_id: str, worker_id: str
+    ) -> bool:
+        from platform_storage import complete_platform_item
+
+        if not isinstance(context, PlatformRuntimeContext):
+            raise TypeError("context must be a PlatformRuntimeContext")
+        return complete_platform_item(self._db, context.platform_id, queue_id, worker_id)
+
+    def retry_item(
+        self, context: PlatformRuntimeContext, queue_id: str, worker_id: str,
+        retry_at: float, reason: str,
+    ) -> bool:
+        from platform_storage import retry_platform_item
+
+        if not isinstance(context, PlatformRuntimeContext):
+            raise TypeError("context must be a PlatformRuntimeContext")
+        return retry_platform_item(
+            self._db, context.platform_id, queue_id, worker_id, retry_at, reason
+        )
+
+    def move_to_dead_letter(
+        self, context: PlatformRuntimeContext, queue_id: str, worker_id: str,
+        reason: str,
+    ) -> Mapping[str, Any] | None:
+        from platform_storage import dead_letter_platform_item
+
+        if not isinstance(context, PlatformRuntimeContext):
+            raise TypeError("context must be a PlatformRuntimeContext")
+        return dead_letter_platform_item(
+            self._db, context.platform_id, queue_id, worker_id, reason
+        )
+
+
     def get_history(
         self, context: PlatformRuntimeContext, chat_id: str, limit: int
     ) -> Sequence[Mapping[str, Any]]:

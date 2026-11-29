@@ -1490,5 +1490,68 @@ class LiveInboxDualWriteTests(unittest.TestCase):
                     )
 
 
+
+class LiveQueueClaimDualWriteTests(unittest.TestCase):
+    def _database(self, directory):
+        path = str(Path(directory) / "claim-dual-write.sqlite3")
+        with patch.object(bot, "DB_PATH", path), patch.object(bot, "USE_POSTGRES", False):
+            bot.init_database()
+            return path
+
+    def test_claim_and_lease_renewal_are_mirrored_atomically(self):
+        with tempfile.TemporaryDirectory(prefix="nepton-claim-dual-") as directory:
+            path = self._database(directory)
+            with patch.object(bot, "DB_PATH", path), patch.object(bot, "USE_POSTGRES", False):
+                self.assertTrue(bot.db_enqueue_updates(
+                    [(82001, "claim-chat", "claim me")], 82002
+                ))
+                claimed = bot.db_claim_next_message("worker-claim-1")
+                self.assertIsNotNone(claimed)
+                queue_id = str(claimed["id"])
+                with bot.db_connect() as db:
+                    shadow = db.execute("""
+                        SELECT status, locked_by, lease_until
+                        FROM platform_message_queue
+                        WHERE platform_id='soroush' AND platform_queue_id=?
+                    """, (queue_id,)).fetchone()
+                    self.assertEqual(shadow["status"], "processing")
+                    self.assertEqual(shadow["locked_by"], "worker-claim-1")
+                self.assertTrue(bot.db_renew_lease(claimed["id"], "worker-claim-1"))
+                with bot.db_connect() as db:
+                    legacy = db.execute(
+                        "SELECT lease_until FROM message_queue WHERE id=?",
+                        (claimed["id"],),
+                    ).fetchone()
+                    shadow = db.execute("""
+                        SELECT lease_until FROM platform_message_queue
+                        WHERE platform_id='soroush' AND platform_queue_id=?
+                    """, (queue_id,)).fetchone()
+                    self.assertEqual(legacy["lease_until"], shadow["lease_until"])
+
+    def test_claim_fails_closed_when_platform_queue_mirror_is_missing(self):
+        with tempfile.TemporaryDirectory(prefix="nepton-claim-missing-") as directory:
+            path = self._database(directory)
+            with patch.object(bot, "DB_PATH", path), patch.object(bot, "USE_POSTGRES", False):
+                self.assertTrue(bot.db_enqueue_updates(
+                    [(82003, "claim-chat", "must remain pending")], 82004
+                ))
+                with bot.db_connect() as db:
+                    queue_id = db.execute(
+                        "SELECT id FROM message_queue"
+                    ).fetchone()["id"]
+                    db.execute("""
+                        DELETE FROM platform_message_queue
+                        WHERE platform_id='soroush' AND platform_queue_id=?
+                    """, (str(queue_id),))
+                self.assertIsNone(bot.db_claim_next_message("worker-claim-2"))
+                with bot.db_connect() as db:
+                    self.assertEqual(
+                        db.execute(
+                            "SELECT status FROM message_queue WHERE id=?",
+                            (queue_id,),
+                        ).fetchone()["status"], "pending"
+                    )
+
+
 if __name__ == "__main__":
     unittest.main()

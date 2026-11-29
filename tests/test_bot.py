@@ -1710,5 +1710,103 @@ class LiveDeliveryTransitionDualWriteTests(unittest.TestCase):
                     )
 
 
+
+class LiveItemLifecycleDualWriteTests(unittest.TestCase):
+    def _setup_queue(self, directory, update_id):
+        path = str(Path(directory) / "lifecycle-dual-write.sqlite3")
+        with patch.object(bot, "DB_PATH", path), patch.object(bot, "USE_POSTGRES", False):
+            bot.init_database()
+        with patch.object(bot, "DB_PATH", path), patch.object(bot, "USE_POSTGRES", False):
+            self.assertTrue(bot.db_enqueue_updates(
+                [(update_id, "lifecycle-chat", "question")], update_id + 1
+            ))
+            claimed = bot.db_claim_next_message(f"worker-{update_id}")
+        return path, claimed, f"worker-{update_id}"
+
+    def test_retry_state_is_mirrored_atomically(self):
+        with tempfile.TemporaryDirectory(prefix="nepton-retry-dual-") as directory:
+            path, claimed, worker_id = self._setup_queue(directory, 85001)
+            with patch.object(bot, "DB_PATH", path), patch.object(bot, "USE_POSTGRES", False):
+                self.assertTrue(bot.db_retry_message(
+                    claimed["id"], worker_id, 2, "temporary failure", retry_after=1
+                ))
+                with bot.db_connect() as db:
+                    legacy = db.execute(
+                        "SELECT status, attempts, last_error, locked_by FROM message_queue WHERE id=?",
+                        (claimed["id"],),
+                    ).fetchone()
+                    shadow = db.execute("""
+                        SELECT status, attempts, last_error, locked_by
+                        FROM platform_message_queue
+                        WHERE platform_id='soroush' AND platform_queue_id=?
+                    """, (str(claimed["id"]),)).fetchone()
+                    self.assertEqual(
+                        (legacy["status"], legacy["attempts"], legacy["last_error"], legacy["locked_by"]),
+                        (shadow["status"], shadow["attempts"], shadow["last_error"], shadow["locked_by"]),
+                    )
+                    self.assertEqual(legacy["status"], "pending")
+
+    def test_dead_letter_move_is_mirrored_with_same_id(self):
+        with tempfile.TemporaryDirectory(prefix="nepton-dead-dual-") as directory:
+            path, claimed, worker_id = self._setup_queue(directory, 85003)
+            with patch.object(bot, "DB_PATH", path), patch.object(bot, "USE_POSTGRES", False):
+                self.assertIsNotNone(bot.db_dead_letter(
+                    claimed["id"], worker_id, "retry limit reached"
+                ))
+                with bot.db_connect() as db:
+                    legacy = db.execute(
+                        "SELECT id, original_queue_id, status FROM dead_letters"
+                    ).fetchone()
+                    shadow = db.execute("""
+                        SELECT platform_dead_letter_id, original_platform_queue_id, status
+                        FROM platform_dead_letters WHERE platform_id='soroush'
+                    """).fetchone()
+                    self.assertEqual(
+                        (str(legacy["id"]), str(legacy["original_queue_id"]), legacy["status"]),
+                        (shadow["platform_dead_letter_id"], shadow["original_platform_queue_id"], shadow["status"]),
+                    )
+                    self.assertEqual(shadow["status"], "open")
+                    self.assertEqual(
+                        db.execute("SELECT COUNT(*) AS n FROM platform_message_queue WHERE platform_id='soroush'").fetchone()["n"],
+                        0
+                    )
+
+    def test_completion_mirrors_history_feedback_and_queue_deletion(self):
+        with tempfile.TemporaryDirectory(prefix="nepton-complete-dual-") as directory:
+            path, claimed, worker_id = self._setup_queue(directory, 85005)
+            with patch.object(bot, "DB_PATH", path), patch.object(bot, "USE_POSTGRES", False):
+                self.assertTrue(bot.db_prepare_response_plan(
+                    claimed["id"], worker_id,
+                    [{"chat_id": "lifecycle-chat", "text": "answer"}],
+                    history_user="question", history_assistant="answer",
+                    feedback_action="set",
+                ))
+                self.assertTrue(bot.db_mark_delivery_sending(claimed["id"], 0))
+                self.assertTrue(bot.db_mark_delivery_sent(claimed["id"], 0))
+                self.assertTrue(bot.db_advance_response(claimed["id"], worker_id, 0))
+                self.assertTrue(bot.db_finish_message(claimed["id"], worker_id))
+                with bot.db_connect() as db:
+                    self.assertEqual(
+                        db.execute(
+                            "SELECT COUNT(*) AS n FROM platform_message_queue WHERE platform_id='soroush'"
+                        ).fetchone()["n"], 0
+                    )
+                    history = db.execute("""
+                        SELECT role, content FROM platform_conversation_history
+                        WHERE platform_id='soroush' AND platform_chat_id='lifecycle-chat'
+                        ORDER BY created_at, entry_id
+                    """).fetchall()
+                    self.assertEqual(
+                        [(x["role"], x["content"]) for x in history],
+                        [("user", "question"), ("assistant", "answer")],
+                    )
+                    self.assertEqual(
+                        db.execute("""
+                            SELECT COUNT(*) AS n FROM platform_feedback_pending
+                            WHERE platform_id='soroush' AND platform_chat_id='lifecycle-chat'
+                        """).fetchone()["n"], 1
+                    )
+
+
 if __name__ == "__main__":
     unittest.main()

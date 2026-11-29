@@ -1243,7 +1243,7 @@ def db_advance_response(message_id, worker_id, expected_index):
 
 def db_finish_message(message_id, worker_id):
     with db_connect() as db:
-        db.execute("BEGIN IMMEDIATE")
+        db.execute("BEGIN" if USE_POSTGRES else "BEGIN IMMEDIATE")
         row = db.execute("""
             SELECT * FROM message_queue
             WHERE id = ? AND status = 'processing' AND locked_by = ?
@@ -1251,23 +1251,52 @@ def db_finish_message(message_id, worker_id):
         if row is None:
             db.rollback()
             return False
+        shadow = db.execute("""
+            SELECT * FROM platform_message_queue
+            WHERE platform_id='soroush' AND platform_queue_id=?
+              AND status='processing' AND locked_by=?
+        """ + (" FOR UPDATE" if USE_POSTGRES else ""), (str(message_id), worker_id)).fetchone()
+        if shadow is None:
+            db.rollback()
+            logger.error("Refusing completion because platform queue mirror is missing or not owned queue_id=%s", message_id)
+            return False
 
         try:
             plan = json.loads(row["response_plan"] or "[]")
+            shadow_plan = json.loads(shadow["response_plan"] or "[]")
         except (TypeError, ValueError) as exc:
+            db.rollback()
             raise RuntimeError("Stored response plan is invalid JSON") from exc
-        if not isinstance(plan, list):
-            raise RuntimeError("Stored response plan is not a list")
-        if int(row["response_index"] or 0) != len(plan):
+        if not isinstance(plan, list) or shadow_plan != plan:
+            db.rollback()
+            raise RuntimeError("Legacy/platform response plan mismatch")
+        if int(row["response_index"] or 0) != len(plan) or int(shadow["response_index"] or 0) != len(plan):
+            db.rollback()
+            return False
+
+        legacy_receipts = db.execute("""
+            SELECT COUNT(*) AS total,
+                   SUM(CASE WHEN status='sent' THEN 1 ELSE 0 END) AS sent
+            FROM delivery_outbox WHERE queue_id=?
+        """, (message_id,)).fetchone()
+        shadow_receipts = db.execute("""
+            SELECT COUNT(*) AS total,
+                   SUM(CASE WHEN status='sent' THEN 1 ELSE 0 END) AS sent
+            FROM platform_delivery_outbox
+            WHERE platform_id='soroush' AND platform_queue_id=?
+        """, (str(message_id),)).fetchone()
+        if (
+            int(legacy_receipts["total"] or 0) != len(plan)
+            or int(legacy_receipts["sent"] or 0) != len(plan)
+            or int(shadow_receipts["total"] or 0) != len(plan)
+            or int(shadow_receipts["sent"] or 0) != len(plan)
+        ):
             db.rollback()
             return False
 
         chat_id = row["chat_id"]
         if row["clear_history"]:
-            db.execute(
-                "DELETE FROM conversation_history WHERE chat_id = ?",
-                (chat_id,),
-            )
+            db.execute("DELETE FROM conversation_history WHERE chat_id = ?", (chat_id,))
         elif row["history_user"] is not None and row["history_assistant"] is not None:
             now = time.time()
             db.executemany("""
@@ -1290,15 +1319,42 @@ def db_finish_message(message_id, worker_id):
                 "INSERT INTO feedback_pending(chat_id) VALUES(?) ON CONFLICT(chat_id) DO NOTHING",
                 (chat_id,),
             )
+            db.execute("""
+                INSERT INTO platform_feedback_pending(platform_id, platform_chat_id)
+                VALUES('soroush', ?)
+                ON CONFLICT(platform_id, platform_chat_id) DO NOTHING
+            """, (chat_id,))
         elif row["feedback_action"] == "clear":
-            db.execute(
-                "DELETE FROM feedback_pending WHERE chat_id = ?",
-                (chat_id,),
-            )
+            db.execute("DELETE FROM feedback_pending WHERE chat_id = ?", (chat_id,))
+            db.execute("""
+                DELETE FROM platform_feedback_pending
+                WHERE platform_id='soroush' AND platform_chat_id=?
+            """, (chat_id,))
 
-        # Keep the hot path small: global history pruning runs in the periodic
-        # maintenance task, not once per completed message.
+        # Rebuild this chat's shadow history from the authoritative legacy rows.
+        db.execute("""
+            DELETE FROM platform_conversation_history
+            WHERE platform_id='soroush' AND platform_chat_id=?
+        """, (chat_id,))
+        db.execute("""
+            INSERT INTO platform_conversation_history(
+                platform_id, platform_chat_id, entry_id, role, content, created_at
+            )
+            SELECT 'soroush', chat_id, 'legacy:' || CAST(id AS TEXT),
+                   role, content, created_at
+            FROM conversation_history WHERE chat_id=?
+        """, (chat_id,))
+
         db.execute("DELETE FROM message_queue WHERE id = ?", (message_id,))
+        shadow_deleted = db.execute("""
+            DELETE FROM platform_message_queue
+            WHERE platform_id='soroush' AND platform_queue_id=?
+              AND status='processing' AND locked_by=?
+        """, (str(message_id), worker_id)).rowcount
+        if shadow_deleted != 1:
+            db.rollback()
+            logger.error("Platform queue completion delete mismatch queue_id=%s", message_id)
+            return False
         db.commit()
         return True
 
@@ -1306,29 +1362,40 @@ def db_finish_message(message_id, worker_id):
 def db_retry_message(message_id, worker_id, attempts, error_text=None, retry_after=None):
     delay = max(retry_delay(max(0, attempts - 1)), float(retry_after or 0))
     delay = min(delay, RETRY_BACKOFF_MAX)
+    retry_at = time.time() + delay
+    last_error = (error_text or "")[:500]
     with db_connect() as db:
+        db.execute("BEGIN" if USE_POSTGRES else "BEGIN IMMEDIATE")
         changed = db.execute("""
             UPDATE message_queue
             SET status = 'pending', attempts = ?, retry_at = ?, last_error = ?,
                 lease_until = 0, locked_by = NULL
             WHERE id = ? AND status = 'processing' AND locked_by = ?
-        """, (
-            attempts,
-            time.time() + delay,
-            (error_text or "")[:500],
-            message_id,
-            worker_id,
-        )).rowcount
+        """, (attempts, retry_at, last_error, message_id, worker_id)).rowcount
+        if changed != 1:
+            db.commit()
+            return False
+        shadow_changed = db.execute("""
+            UPDATE platform_message_queue
+            SET status = 'pending', attempts = ?, retry_at = ?, last_error = ?,
+                lease_until = 0, locked_by = NULL
+            WHERE platform_id='soroush' AND platform_queue_id=?
+              AND status='processing' AND locked_by=?
+        """, (attempts, retry_at, last_error, str(message_id), worker_id)).rowcount
+        if shadow_changed != 1:
+            db.rollback()
+            logger.error("Queue retry mirror mismatch queue_id=%s", message_id)
+            return False
+        db.commit()
 
-    if changed:
-        logger.warning("Queue item scheduled for retry id=%s delay=%.1fs", message_id, delay)
-        _queue_wakeup.set()
-    return changed == 1
+    logger.warning("Queue item scheduled for retry id=%s delay=%.1fs", message_id, delay)
+    _queue_wakeup.set()
+    return True
 
 
 def db_dead_letter(message_id, worker_id, reason):
     with db_connect() as db:
-        db.execute("BEGIN IMMEDIATE")
+        db.execute("BEGIN" if USE_POSTGRES else "BEGIN IMMEDIATE")
         row = db.execute("""
             SELECT * FROM message_queue
             WHERE id = ? AND status = 'processing' AND locked_by = ?
@@ -1336,18 +1403,53 @@ def db_dead_letter(message_id, worker_id, reason):
         if row is None:
             db.rollback()
             return None
+        shadow = db.execute("""
+            SELECT * FROM platform_message_queue
+            WHERE platform_id='soroush' AND platform_queue_id=?
+              AND status='processing' AND locked_by=?
+        """ + (" FOR UPDATE" if USE_POSTGRES else ""), (str(message_id), worker_id)).fetchone()
+        if shadow is None:
+            db.rollback()
+            logger.error("Refusing dead-letter move because platform queue mirror is missing or not owned queue_id=%s", message_id)
+            return None
 
-        db.execute("""
+        failed_at = time.time()
+        last_error = (reason or row["last_error"] or "retry limit reached")[:500]
+        attempts = int(row["attempts"] or 0) + 1
+        cursor = db.execute("""
             INSERT INTO dead_letters(
                 original_queue_id, update_id, chat_id, message_text,
                 response_plan, response_index, attempts, last_error, failed_at
             ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
+            RETURNING id
         """, (
             row["id"], row["update_id"], row["chat_id"], row["message_text"],
-            row["response_plan"], row["response_index"], int(row["attempts"] or 0) + 1,
-            (reason or row["last_error"] or "retry limit reached")[:500], time.time(),
+            row["response_plan"], row["response_index"], attempts, last_error, failed_at,
+        ))
+        dead_letter_id = cursor.fetchone()["id"]
+        db.execute("""
+            INSERT INTO platform_dead_letters(
+                platform_id, platform_dead_letter_id, original_platform_queue_id,
+                update_id, platform_chat_id, message_text, response_plan,
+                response_index, attempts, last_error, failed_at, status,
+                requeued_at, requeued_platform_queue_id
+            ) VALUES('soroush', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', NULL, NULL)
+        """, (
+            str(dead_letter_id), str(message_id),
+            str(row["update_id"]) if row["update_id"] is not None else None,
+            row["chat_id"], row["message_text"], row["response_plan"],
+            row["response_index"], attempts, last_error, failed_at,
         ))
         db.execute("DELETE FROM message_queue WHERE id = ?", (message_id,))
+        shadow_deleted = db.execute("""
+            DELETE FROM platform_message_queue
+            WHERE platform_id='soroush' AND platform_queue_id=?
+              AND status='processing' AND locked_by=?
+        """, (str(message_id), worker_id)).rowcount
+        if shadow_deleted != 1:
+            db.rollback()
+            logger.error("Platform dead-letter queue delete mismatch queue_id=%s", message_id)
+            return None
         db.commit()
         logger.error("Queue item moved to dead-letter storage id=%s", message_id)
         return dict(row)

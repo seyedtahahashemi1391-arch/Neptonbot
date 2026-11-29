@@ -1410,6 +1410,40 @@ class LiveInboxDualWriteTests(unittest.TestCase):
                         ).fetchone()["cursor"], "81002"
                     )
 
+    def test_mirror_failure_rolls_back_legacy_queue_and_cursor(self):
+        with tempfile.TemporaryDirectory(prefix="nepton-dual-write-rollback-") as directory:
+            database_path = str(Path(directory) / "dual-write.sqlite3")
+            with patch.object(bot, "DB_PATH", database_path), patch.object(
+                bot, "USE_POSTGRES", False
+            ):
+                bot.init_database()
+                with patch.object(
+                    bot, "mirror_soroush_inbox_batch_in_transaction",
+                    side_effect=RuntimeError("simulated shadow write failure"),
+                ):
+                    with self.assertRaises(RuntimeError):
+                        bot.db_enqueue_updates(
+                            [(81004, "dual-chat", "must roll back")], 81005
+                        )
+                with bot.db_connect() as db:
+                    self.assertEqual(
+                        db.execute("SELECT COUNT(*) AS n FROM message_queue").fetchone()["n"], 0
+                    )
+                    self.assertEqual(
+                        db.execute("SELECT COUNT(*) AS n FROM processed_updates").fetchone()["n"], 0
+                    )
+                    self.assertIsNone(
+                        db.execute(
+                            "SELECT value FROM bot_state WHERE key='polling_offset'"
+                        ).fetchone()
+                    )
+                    self.assertEqual(
+                        db.execute(
+                            "SELECT COUNT(*) AS n FROM platform_message_queue WHERE platform_id='soroush'"
+                        ).fetchone()["n"], 0
+                    )
+
+
     def test_db_enqueue_without_next_offset_does_not_clear_platform_cursor(self):
         with tempfile.TemporaryDirectory(prefix="nepton-dual-write-cursor-") as directory:
             database_path = str(Path(directory) / "dual-write.sqlite3")

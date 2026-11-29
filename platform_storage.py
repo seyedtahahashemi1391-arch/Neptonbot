@@ -302,3 +302,97 @@ def initialize_platform_delivery_storage(db: Any) -> None:
             status=excluded.status, requeued_at=excluded.requeued_at,
             requeued_platform_queue_id=excluded.requeued_platform_queue_id
     """)
+
+
+def audit_platform_delivery_storage(db: Any, platform_id: str = "soroush") -> dict[str, Any]:
+    """Compare legacy Soroush delivery rows with their platform-scoped shadow copies.
+
+    This is a read-only pre-cutover gate. It never mutates either schema.
+    """
+    platform_id = _platform_id(platform_id)
+    specifications = {
+        "queue": (
+            "message_queue", "platform_message_queue", "id", "platform_queue_id",
+            ("update_id", "platform_chat_id:chat_id", "message_text", "queued_at",
+             "attempts", "status", "retry_at", "last_error", "response_plan",
+             "response_index", "lease_until", "locked_by", "history_user",
+             "history_assistant", "clear_history", "feedback_action"),
+        ),
+        "outbox": (
+            "delivery_outbox", "platform_delivery_outbox", "queue_id", "platform_queue_id",
+            ("response_index", "platform_chat_id:chat_id", "message_text", "reply_markup",
+             "status", "attempts", "created_at", "updated_at", "last_error"),
+        ),
+        "dead_letters": (
+            "dead_letters", "platform_dead_letters", "id", "platform_dead_letter_id",
+            ("original_platform_queue_id:original_queue_id", "update_id",
+             "platform_chat_id:chat_id", "message_text", "response_plan",
+             "response_index", "attempts", "last_error", "failed_at", "status",
+             "requeued_at", "requeued_platform_queue_id:requeued_queue_id"),
+        ),
+    }
+    report: dict[str, Any] = {"platform_id": platform_id, "ok": True, "tables": {}}
+    for name, spec in specifications.items():
+        legacy, shadow, legacy_key, shadow_key, columns = spec
+        if name == "outbox":
+            key_join = (
+                f"CAST(l.{legacy_key} AS TEXT) = s.{shadow_key} "
+                "AND l.response_index = s.response_index"
+            )
+            key_filter = "s.response_index IS NULL"
+            reverse_join = (
+                f"CAST(l.{legacy_key} AS TEXT) = s.{shadow_key} "
+                "AND l.response_index = s.response_index"
+            )
+            reverse_filter = f"l.{legacy_key} IS NULL"
+        else:
+            key_join = f"CAST(l.{legacy_key} AS TEXT) = s.{shadow_key}"
+            key_filter = f"s.{shadow_key} IS NULL"
+            reverse_join = key_join
+            reverse_filter = f"l.{legacy_key} IS NULL"
+
+        missing = db.execute(f"""
+            SELECT COUNT(*) AS n FROM {legacy} l
+            LEFT JOIN {shadow} s ON s.platform_id = ? AND {key_join}
+            WHERE {key_filter}
+        """, (platform_id,)).fetchone()["n"]
+        extra = db.execute(f"""
+            SELECT COUNT(*) AS n FROM {shadow} s
+            LEFT JOIN {legacy} l ON {reverse_join}
+            WHERE s.platform_id = ? AND {reverse_filter}
+        """, (platform_id,)).fetchone()["n"]
+        differences = []
+        for column in columns:
+            if ":" in column:
+                shadow_column, legacy_column = column.split(":", 1)
+            else:
+                shadow_column = legacy_column = column
+            if column in ("update_id", "original_platform_queue_id:original_queue_id",
+                          "requeued_platform_queue_id:requeued_queue_id"):
+                left = f"CAST(l.{legacy_column} AS TEXT)"
+                right = f"s.{shadow_column}"
+            else:
+                left = f"l.{legacy_column}"
+                right = f"s.{shadow_column}"
+            differences.append(f"{left} IS DISTINCT FROM {right}")
+        mismatch = db.execute(f"""
+            SELECT COUNT(*) AS n FROM {legacy} l
+            JOIN {shadow} s ON s.platform_id = ? AND {key_join}
+            WHERE {" OR ".join(differences)}
+        """, (platform_id,)).fetchone()["n"]
+        legacy_count = db.execute(f"SELECT COUNT(*) AS n FROM {legacy}").fetchone()["n"]
+        shadow_count = db.execute(
+            f"SELECT COUNT(*) AS n FROM {shadow} WHERE platform_id = ?",
+            (platform_id,),
+        ).fetchone()["n"]
+        result = {
+            "legacy_count": int(legacy_count),
+            "shadow_count": int(shadow_count),
+            "missing": int(missing),
+            "extra": int(extra),
+            "mismatched": int(mismatch),
+        }
+        report["tables"][name] = result
+        if missing or extra or mismatch:
+            report["ok"] = False
+    return report

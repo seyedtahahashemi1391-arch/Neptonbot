@@ -375,6 +375,7 @@ class PostgreSQLIntegrationTests(unittest.TestCase):
             audit_platform_delivery_storage,
         )
         with bot.db_connect() as db:
+            initialize_platform_delivery_storage(db)
             report = audit_platform_delivery_storage(db, "soroush")
             self.assertTrue(report["ok"], report)
 if __name__ == "__main__":

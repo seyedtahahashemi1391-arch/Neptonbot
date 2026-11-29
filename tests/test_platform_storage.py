@@ -9,7 +9,8 @@ from platform_storage import (
     platform_chat_key,
     set_platform_cursor,
     set_platform_feedback_pending,
-    initialize_platform_delivery_storage,\n    audit_platform_delivery_storage,
+    initialize_platform_delivery_storage,
+    audit_platform_delivery_storage,
 )
 
 

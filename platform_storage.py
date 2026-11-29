@@ -468,7 +468,7 @@ def audit_platform_state_storage(db: Any, platform_id: str = "soroush") -> dict[
             (SELECT COUNT(*) FROM platform_conversation_history s
              LEFT JOIN conversation_history l
                ON s.entry_id = 'legacy:' || CAST(l.id AS TEXT)
-             WHERE s.platform_id = ? AND l.id IS NULL) AS extra
+             WHERE s.platform_id = ? AND s.entry_id LIKE 'legacy:%' AND l.id IS NULL) AS extra
     """, (platform_id, platform_id, platform_id)).fetchone()
     history_ok = int(history["missing_or_mismatched"]) == 0 and int(history["extra"]) == 0
     report["state"]["conversation_history"] = {

@@ -1453,8 +1453,10 @@ class LiveInboxDualWriteTests(unittest.TestCase):
                 bot.init_database()
                 with bot.db_connect() as db:
                     db.execute("""
-                        UPDATE platform_polling_state SET cursor='existing-cursor'
-                        WHERE platform_id='soroush'
+                        INSERT INTO platform_polling_state(platform_id, cursor, updated_at)
+                        VALUES('soroush', 'existing-cursor', 1)
+                        ON CONFLICT(platform_id) DO UPDATE SET
+                            cursor=excluded.cursor, updated_at=excluded.updated_at
                     """)
                 self.assertTrue(bot.db_enqueue_updates(
                     [(81003, "dual-chat", "message without cursor")], None

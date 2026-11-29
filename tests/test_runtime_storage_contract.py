@@ -7,7 +7,11 @@ from platform_storage import (
     platform_transaction,
     set_platform_cursor,
 )
-from runtime_storage import PlatformRuntimeContext, PlatformRuntimeStorage
+from runtime_storage import (
+    PlatformInboxStorage,
+    PlatformRuntimeContext,
+    PlatformRuntimeStorage,
+)
 
 
 class _MinimalStorage:
@@ -136,3 +140,68 @@ class RuntimeStorageContractTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PlatformInboxAdapterTests(unittest.TestCase):
+    def setUp(self):
+        self.db = sqlite3.connect(":memory:")
+        self.db.row_factory = sqlite3.Row
+        self.db.execute("""
+            CREATE TABLE platform_polling_state (
+                platform_id TEXT PRIMARY KEY, cursor TEXT, updated_at REAL NOT NULL
+            )
+        """)
+        self.db.execute("""
+            CREATE TABLE platform_processed_updates (
+                platform_id TEXT NOT NULL, update_id TEXT NOT NULL,
+                processed_at REAL NOT NULL, PRIMARY KEY(platform_id, update_id)
+            )
+        """)
+        self.storage = PlatformInboxStorage(self.db)
+        self.context = PlatformRuntimeContext("rubika")
+
+    def tearDown(self):
+        self.db.close()
+
+    def test_adapter_commits_deduplicated_updates_and_cursor(self):
+        from platform_storage import get_platform_cursor
+
+        result = self.storage.persist_inbox_batch(
+            self.context,
+            [
+                {"update_id": "u-1", "processed_at": 1.0},
+                {"update_id": "u-2", "processed_at": 2.0},
+                {"update_id": "u-1", "processed_at": 3.0},
+            ],
+            "opaque/provider/cursor-2",
+        )
+        self.assertTrue(result)
+        self.assertEqual(get_platform_cursor(self.db, "rubika"), "opaque/provider/cursor-2")
+        count = self.db.execute(
+            "SELECT COUNT(*) AS n FROM platform_processed_updates WHERE platform_id='rubika'"
+        ).fetchone()["n"]
+        self.assertEqual(count, 2)
+
+    def test_invalid_batch_rolls_back_all_rows_and_cursor(self):
+        from platform_storage import get_platform_cursor
+
+        with self.assertRaisesRegex(ValueError, "update_id"):
+            self.storage.persist_inbox_batch(
+                self.context,
+                [
+                    {"update_id": "valid", "processed_at": 1.0},
+                    {"update_id": True, "processed_at": 2.0},
+                ],
+                "must-not-commit",
+            )
+        self.assertIsNone(get_platform_cursor(self.db, "rubika"))
+        count = self.db.execute(
+            "SELECT COUNT(*) AS n FROM platform_processed_updates WHERE platform_id='rubika'"
+        ).fetchone()["n"]
+        self.assertEqual(count, 0)
+
+    def test_adapter_rejects_non_finite_timestamps(self):
+        with self.assertRaisesRegex(ValueError, "finite"):
+            self.storage.persist_inbox_batch(
+                self.context, [{"update_id": "u", "processed_at": float("nan")}], "cursor"
+            )

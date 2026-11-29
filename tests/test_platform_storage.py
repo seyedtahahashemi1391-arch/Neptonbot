@@ -8,7 +8,8 @@ from platform_storage import (
     mark_platform_update_processed,
     platform_chat_key,
     set_platform_cursor,
-    set_platform_feedback_pending,\n    initialize_platform_delivery_storage,
+    set_platform_feedback_pending,
+    initialize_platform_delivery_storage,
 )
 
 

@@ -191,3 +191,23 @@ must be run while writes are quiesced or under a consistent database snapshot;
 otherwise concurrent queue transitions can create transient differences.
 The audit deliberately treats all receipt statuses as data, including
 `sending` and `uncertain`. No runtime routing is changed in this phase.
+
+
+## Phase 20E: full-state cutover preflight
+
+`audit_platform_state_storage(db, platform_id="soroush")` extends the
+delivery reconciliation gate with read-only checks for the polling cursor,
+processed-update deduplication, conversation history, and feedback state.
+It also reports whether the legacy runtime is quiescent enough for a later
+cutover review.
+
+The caller must run the audit inside a consistent read transaction. The
+function never repairs rows, changes delivery states, enables RLS, or switches
+runtime reads/writes. A clean parity result is not sufficient by itself:
+pending/processing queue rows, `sending`/`uncertain` receipts, and open dead
+letters are reported as explicit cutover blockers requiring drain or manual
+reconciliation. In particular, an uncertain delivery is never converted to
+pending or retried by this audit.
+
+This phase adds a safety gate only. It does not activate Rubika or change the
+production Soroush runtime.

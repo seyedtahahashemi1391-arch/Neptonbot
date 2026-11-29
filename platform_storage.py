@@ -396,3 +396,146 @@ def audit_platform_delivery_storage(db: Any, platform_id: str = "soroush") -> di
         if missing or extra or mismatch:
             report["ok"] = False
     return report
+
+
+
+def audit_platform_state_storage(db: Any, platform_id: str = "soroush") -> dict[str, Any]:
+    """Read-only full-state parity and conservative cutover preflight.
+
+    Run inside a caller-managed, consistent read transaction. This function
+    never repairs data, changes delivery state, or enables runtime cutover.
+    """
+    platform_id = _platform_id(platform_id)
+    delivery = audit_platform_delivery_storage(db, platform_id)
+    report: dict[str, Any] = {
+        "platform_id": platform_id,
+        "ok": True,
+        "cutover_safe": False,
+        "delivery": delivery,
+        "state": {},
+        "blockers": [],
+    }
+
+    cursor_rows = db.execute(
+        "SELECT value FROM bot_state WHERE key = 'polling_offset'"
+    ).fetchall()
+    scoped_cursor = db.execute(
+        "SELECT cursor FROM platform_polling_state WHERE platform_id = ?",
+        (platform_id,),
+    ).fetchall()
+    legacy_cursor = cursor_rows[0]["value"] if cursor_rows else None
+    shadow_cursor = scoped_cursor[0]["cursor"] if scoped_cursor else None
+    cursor_ok = legacy_cursor == shadow_cursor
+    report["state"]["cursor"] = {
+        "legacy_present": bool(cursor_rows),
+        "shadow_present": bool(scoped_cursor),
+        "matches": cursor_ok,
+    }
+
+    processed = db.execute("""
+        SELECT
+            (SELECT COUNT(*) FROM processed_updates) AS legacy_count,
+            (SELECT COUNT(*) FROM platform_processed_updates WHERE platform_id = ?) AS shadow_count,
+            (SELECT COUNT(*) FROM processed_updates l
+             LEFT JOIN platform_processed_updates s
+               ON s.platform_id = ? AND s.update_id = CAST(l.update_id AS TEXT)
+             WHERE s.update_id IS NULL) AS missing,
+            (SELECT COUNT(*) FROM platform_processed_updates s
+             LEFT JOIN processed_updates l ON CAST(l.update_id AS TEXT) = s.update_id
+             WHERE s.platform_id = ? AND l.update_id IS NULL) AS extra
+    """, (platform_id, platform_id, platform_id)).fetchone()
+    processed_ok = int(processed["missing"]) == 0 and int(processed["extra"]) == 0
+    report["state"]["processed_updates"] = {
+        "legacy_count": int(processed["legacy_count"]),
+        "shadow_count": int(processed["shadow_count"]),
+        "missing": int(processed["missing"]),
+        "extra": int(processed["extra"]),
+        "matches": processed_ok,
+    }
+
+    history = db.execute("""
+        SELECT
+            (SELECT COUNT(*) FROM conversation_history) AS legacy_count,
+            (SELECT COUNT(*) FROM platform_conversation_history WHERE platform_id = ?) AS shadow_count,
+            (SELECT COUNT(*) FROM conversation_history l
+             LEFT JOIN platform_conversation_history s
+               ON s.platform_id = ? AND s.entry_id = 'legacy:' || CAST(l.id AS TEXT)
+             WHERE s.entry_id IS NULL
+                OR s.platform_chat_id IS DISTINCT FROM l.chat_id
+                OR s.role IS DISTINCT FROM l.role
+                OR s.content IS DISTINCT FROM l.content
+                OR s.created_at IS DISTINCT FROM l.created_at) AS missing_or_mismatched,
+            (SELECT COUNT(*) FROM platform_conversation_history s
+             LEFT JOIN conversation_history l
+               ON s.entry_id = 'legacy:' || CAST(l.id AS TEXT)
+             WHERE s.platform_id = ? AND s.entry_id LIKE 'legacy:%' AND l.id IS NULL) AS extra
+    """, (platform_id, platform_id, platform_id)).fetchone()
+    history_ok = int(history["missing_or_mismatched"]) == 0 and int(history["extra"]) == 0
+    report["state"]["conversation_history"] = {
+        "legacy_count": int(history["legacy_count"]),
+        "shadow_count": int(history["shadow_count"]),
+        "missing_or_mismatched": int(history["missing_or_mismatched"]),
+        "extra": int(history["extra"]),
+        "matches": history_ok,
+    }
+
+    feedback = db.execute("""
+        SELECT
+            (SELECT COUNT(*) FROM feedback_pending) AS legacy_count,
+            (SELECT COUNT(*) FROM platform_feedback_pending WHERE platform_id = ?) AS shadow_count,
+            (SELECT COUNT(*) FROM feedback_pending l
+             LEFT JOIN platform_feedback_pending s
+               ON s.platform_id = ? AND s.platform_chat_id = l.chat_id
+             WHERE s.platform_chat_id IS NULL) AS missing,
+            (SELECT COUNT(*) FROM platform_feedback_pending s
+             LEFT JOIN feedback_pending l ON l.chat_id = s.platform_chat_id
+             WHERE s.platform_id = ? AND l.chat_id IS NULL) AS extra
+    """, (platform_id, platform_id, platform_id)).fetchone()
+    feedback_ok = int(feedback["missing"]) == 0 and int(feedback["extra"]) == 0
+    report["state"]["feedback_pending"] = {
+        "legacy_count": int(feedback["legacy_count"]),
+        "shadow_count": int(feedback["shadow_count"]),
+        "missing": int(feedback["missing"]),
+        "extra": int(feedback["extra"]),
+        "matches": feedback_ok,
+    }
+
+    active_queue = db.execute("""
+        SELECT COUNT(*) AS n FROM message_queue
+        WHERE status IN ('pending', 'processing')
+    """).fetchone()["n"]
+    ambiguous_outbox = db.execute("""
+        SELECT COUNT(*) AS n FROM delivery_outbox
+        WHERE status IN ('sending', 'uncertain')
+    """).fetchone()["n"]
+    open_dead_letters = db.execute("""
+        SELECT COUNT(*) AS n FROM dead_letters WHERE status = 'open'
+    """).fetchone()["n"]
+    report["state"]["runtime_quiescence"] = {
+        "active_queue_rows": int(active_queue),
+        "ambiguous_outbox_rows": int(ambiguous_outbox),
+        "open_dead_letters": int(open_dead_letters),
+    }
+
+    if not delivery["ok"]:
+        report["blockers"].append("delivery_shadow_mismatch")
+    if not cursor_ok:
+        report["blockers"].append("polling_cursor_mismatch")
+    if not processed_ok:
+        report["blockers"].append("processed_updates_mismatch")
+    if not history_ok:
+        report["blockers"].append("conversation_history_mismatch")
+    if not feedback_ok:
+        report["blockers"].append("feedback_pending_mismatch")
+    if int(active_queue):
+        report["blockers"].append("queue_not_drained")
+    if int(ambiguous_outbox):
+        report["blockers"].append("ambiguous_delivery_requires_manual_reconciliation")
+    if int(open_dead_letters):
+        report["blockers"].append("open_dead_letters_require_review")
+
+    report["ok"] = not any(
+        item.endswith("_mismatch") for item in report["blockers"]
+    )
+    report["cutover_safe"] = report["ok"] and not report["blockers"]
+    return report

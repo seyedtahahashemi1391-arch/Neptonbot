@@ -31,6 +31,78 @@ GUNICORN_CONFIG = importlib.util.module_from_spec(_CONFIG_SPEC)
 _CONFIG_SPEC.loader.exec_module(GUNICORN_CONFIG)
 
 
+class DatabaseInitializationTests(unittest.TestCase):
+    def test_initialize_database_creates_and_backfills_all_platform_shadow_state(self):
+        with tempfile.TemporaryDirectory(prefix="nepton-platform-init-") as directory:
+            database_path = str(Path(directory) / "runtime.sqlite3")
+            with patch.object(bot, "DB_PATH", database_path), patch.object(
+                bot, "USE_POSTGRES", False
+            ):
+                bot.init_database()
+                with bot.db_connect() as db:
+                    table_names = {
+                        row["name"]
+                        for row in db.execute(
+                            "SELECT name FROM sqlite_master WHERE type='table'"
+                        ).fetchall()
+                    }
+                    expected = {
+                        "platform_polling_state",
+                        "platform_processed_updates",
+                        "platform_runtime_leases",
+                        "platform_conversation_history",
+                        "platform_feedback_pending",
+                        "platform_message_queue",
+                        "platform_delivery_outbox",
+                        "platform_dead_letters",
+                    }
+                    self.assertTrue(expected.issubset(table_names))
+                    db.execute(
+                        "INSERT INTO bot_state(key, value) VALUES('polling_offset', 'opaque-cursor')"
+                    )
+                    db.execute(
+                        "INSERT INTO processed_updates(update_id, processed_at) VALUES(7, 12.5)"
+                    )
+                    db.execute(
+                        "INSERT INTO conversation_history(chat_id, role, content, created_at) "
+                        "VALUES('test-chat', 'user', 'hello', 13.5)"
+                    )
+                    db.execute(
+                        "INSERT INTO feedback_pending(chat_id) VALUES('test-chat')"
+                    )
+
+                # Startup is idempotent and imports legacy state into scoped tables.
+                bot.init_database()
+                with bot.db_connect() as db:
+                    self.assertEqual(
+                        db.execute(
+                            "SELECT cursor FROM platform_polling_state WHERE platform_id='soroush'"
+                        ).fetchone()["cursor"],
+                        "opaque-cursor",
+                    )
+                    self.assertEqual(
+                        db.execute(
+                            "SELECT update_id FROM platform_processed_updates "
+                            "WHERE platform_id='soroush' AND update_id='7'"
+                        ).fetchone()["update_id"],
+                        "7",
+                    )
+                    self.assertEqual(
+                        db.execute(
+                            "SELECT count(*) AS n FROM platform_conversation_history "
+                            "WHERE platform_id='soroush' AND entry_id='legacy:1'"
+                        ).fetchone()["n"],
+                        1,
+                    )
+                    self.assertEqual(
+                        db.execute(
+                            "SELECT count(*) AS n FROM platform_feedback_pending "
+                            "WHERE platform_id='soroush' AND platform_chat_id='test-chat'"
+                        ).fetchone()["n"],
+                        1,
+                    )
+
+
 class ParsingTests(unittest.TestCase):
     def test_system_prompt_enforces_clean_school_essay_format(self):
         self.assertIn("تعداد خط یا کلمه", bot.SYSTEM_PROMPT)

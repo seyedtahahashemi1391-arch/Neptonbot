@@ -193,6 +193,89 @@ def _platform_queue_id(value: str | int) -> str:
     return normalized
 
 
+PLATFORM_WORKER_LEASE_SECONDS = 600
+
+
+def claim_platform_next(
+    db: Any,
+    platform_id: str,
+    worker_id: str,
+    now: float,
+) -> dict[str, Any] | None:
+    """Atomically claim the oldest eligible item without overtaking chat work.
+
+    SQLite callers serialize through BEGIN IMMEDIATE. PostgreSQL callers lock
+    the selected row with SKIP LOCKED so workers can claim different chats in
+    parallel. Expired processing leases are returned to pending before claim.
+    """
+    platform_id = _platform_id(platform_id)
+    if not isinstance(worker_id, str) or not worker_id or len(worker_id) > 256:
+        raise ValueError("worker_id must contain 1..256 characters")
+    if isinstance(now, bool) or not isinstance(now, (int, float)):
+        raise ValueError("now must be a finite timestamp")
+    if not math.isfinite(float(now)):
+        raise ValueError("now must be a finite timestamp")
+    now = float(now)
+    lease_until = now + PLATFORM_WORKER_LEASE_SECONDS
+
+    with platform_transaction(db):
+        db.execute("""
+            UPDATE platform_message_queue
+            SET status = 'pending', locked_by = NULL, lease_until = 0
+            WHERE platform_id = ? AND status = 'processing' AND lease_until < ?
+        """, (platform_id, now))
+
+        eligible_sql = """
+            SELECT q.*
+            FROM platform_message_queue AS q
+            WHERE q.platform_id = ?
+              AND q.status = 'pending'
+              AND q.retry_at <= ?
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM platform_message_queue AS earlier
+                  WHERE earlier.platform_id = q.platform_id
+                    AND earlier.platform_chat_id = q.platform_chat_id
+                    AND (
+                        earlier.queued_at < q.queued_at
+                        OR (
+                            earlier.queued_at = q.queued_at
+                            AND (
+                                LENGTH(earlier.platform_queue_id) < LENGTH(q.platform_queue_id)
+                                OR (
+                                    LENGTH(earlier.platform_queue_id) = LENGTH(q.platform_queue_id)
+                                    AND earlier.platform_queue_id < q.platform_queue_id
+                                )
+                            )
+                        )
+                    )
+              )
+            ORDER BY q.queued_at, LENGTH(q.platform_queue_id), q.platform_queue_id
+            LIMIT 1
+        """
+        # Lock only the selected queue row. A locked oldest item remains an
+        # ordering barrier for later messages in the same chat.
+        claim_sql = eligible_sql + " FOR UPDATE OF q SKIP LOCKED" if getattr(db, "is_postgres", False) else eligible_sql
+        row = db.execute(claim_sql, (platform_id, now)).fetchone()
+        if row is None:
+            return None
+
+        queue_id = _platform_queue_id(row["platform_queue_id"])
+        changed = db.execute("""
+            UPDATE platform_message_queue
+            SET status = 'processing', locked_by = ?, lease_until = ?
+            WHERE platform_id = ? AND platform_queue_id = ? AND status = 'pending'
+        """, (worker_id, lease_until, platform_id, queue_id)).rowcount
+        if changed != 1:
+            return None
+
+        claimed = dict(row)
+        claimed["status"] = "processing"
+        claimed["locked_by"] = worker_id
+        claimed["lease_until"] = lease_until
+        return claimed
+
+
 def renew_platform_claim(
     db: Any,
     platform_id: str,

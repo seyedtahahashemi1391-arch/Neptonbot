@@ -174,7 +174,11 @@ class PlatformInboxAdapterTests(unittest.TestCase):
         self.db.execute("""
             CREATE TABLE platform_message_queue (
                 platform_id TEXT NOT NULL, platform_queue_id TEXT NOT NULL,
-                status TEXT NOT NULL, locked_by TEXT, response_plan TEXT,
+                update_id TEXT, platform_chat_id TEXT NOT NULL DEFAULT 'chat',
+                message_text TEXT NOT NULL DEFAULT 'message',
+                queued_at REAL NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL, retry_at REAL NOT NULL DEFAULT 0, last_error TEXT,
+                locked_by TEXT, response_plan TEXT,
                 response_index INTEGER NOT NULL DEFAULT 0, history_user TEXT,
                 history_assistant TEXT, clear_history INTEGER NOT NULL DEFAULT 0,
                 feedback_action TEXT, lease_until REAL NOT NULL DEFAULT 0,
@@ -478,3 +482,67 @@ class PlatformInboxAdapterTests(unittest.TestCase):
                     self.storage.renew_claim(
                         self.context, "q-missing", "worker-1", value
                     )
+
+
+    def test_claim_next_preserves_per_chat_fifo_and_returns_claimed_lease(self):
+        rows = [
+            ("rubika", "10", "chat-a", 1.0, "pending", 0.0),
+            ("rubika", "2", "chat-a", 1.0, "pending", 0.0),
+            ("rubika", "3", "chat-b", 1.0, "pending", 0.0),
+            ("soroush", "1", "chat-x", 1.0, "pending", 0.0),
+        ]
+        self.db.executemany("""
+            INSERT INTO platform_message_queue(
+                platform_id, platform_queue_id, platform_chat_id, queued_at,
+                status, retry_at
+            ) VALUES(?, ?, ?, ?, ?, ?)
+        """, rows)
+        self.db.commit()
+        first = self.storage.claim_next(self.context, "worker-1", 100.0)
+        self.assertEqual(first["platform_queue_id"], "2")
+        self.assertEqual(first["status"], "processing")
+        self.assertEqual(first["locked_by"], "worker-1")
+        self.assertEqual(first["lease_until"], 700.0)
+        self.db.commit()
+        second = self.storage.claim_next(self.context, "worker-2", 101.0)
+        self.assertEqual(second["platform_queue_id"], "3")
+        self.db.commit()
+        third = self.storage.claim_next(self.context, "worker-3", 102.0)
+        self.assertIsNone(third)
+        # Later same-chat item remains blocked until its predecessor is gone.
+        self.db.execute("""
+            DELETE FROM platform_message_queue
+            WHERE platform_id='rubika' AND platform_queue_id='2'
+        """)
+        self.db.commit()
+        fourth = self.storage.claim_next(self.context, "worker-4", 103.0)
+        self.assertEqual(fourth["platform_queue_id"], "10")
+
+    def test_claim_next_respects_retry_time_and_recovers_expired_claim(self):
+        self.db.executemany("""
+            INSERT INTO platform_message_queue(
+                platform_id, platform_queue_id, platform_chat_id, queued_at,
+                status, retry_at, locked_by, lease_until
+            ) VALUES('rubika', ?, ?, ?, ?, ?, ?, ?)
+        """, [
+            ("retry", "chat-retry", 1.0, "pending", 150.0, None, 0.0),
+            ("expired", "chat-expired", 2.0, "processing", 0.0, "old-worker", 50.0),
+        ])
+        self.db.commit()
+        claimed = self.storage.claim_next(self.context, "worker-new", 100.0)
+        self.assertEqual(claimed["platform_queue_id"], "expired")
+        row = self.db.execute("""
+            SELECT status, locked_by, lease_until FROM platform_message_queue
+            WHERE platform_id='rubika' AND platform_queue_id='expired'
+        """).fetchone()
+        self.assertEqual(row["status"], "processing")
+        self.assertEqual(row["locked_by"], "worker-new")
+        self.assertEqual(row["lease_until"], 700.0)
+        self.db.commit()
+        self.assertIsNone(self.storage.claim_next(self.context, "worker-next", 101.0))
+
+    def test_claim_next_validates_worker_and_timestamp(self):
+        for worker_id, now in (("", 100.0), ("worker", float("nan")), ("worker", True)):
+            with self.subTest(worker_id=worker_id, now=now):
+                with self.assertRaises(ValueError):
+                    self.storage.claim_next(self.context, worker_id, now)

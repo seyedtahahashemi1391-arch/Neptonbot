@@ -297,6 +297,10 @@ class PostgresConnection:
         self._connection = connection
 
     @property
+    def is_postgres(self):
+        return True
+
+    @property
     def in_transaction(self):
         return self._connection.info.transaction_status != 0
 

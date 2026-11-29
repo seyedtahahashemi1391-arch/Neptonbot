@@ -1470,16 +1470,24 @@ def db_list_dead_letters(limit=5):
 
 
 def db_requeue_dead_letter(dead_letter_id):
-    """Requeue only when no earlier or ambiguous outbound delivery can be duplicated."""
+    """Requeue only when neither store has evidence of a possibly sent message."""
     with db_connect() as db:
         db.execute("BEGIN" if USE_POSTGRES else "BEGIN IMMEDIATE")
+        dead_id = int(dead_letter_id)
         row = db.execute("""
             SELECT * FROM dead_letters
             WHERE id = ? AND status = 'open'
-        """ + (" FOR UPDATE" if USE_POSTGRES else ""), (int(dead_letter_id),)).fetchone()
+        """ + (" FOR UPDATE" if USE_POSTGRES else ""), (dead_id,)).fetchone()
         if row is None:
             db.rollback()
             return {"ok": False, "reason": "not_found"}
+        shadow_dead = db.execute("""
+            SELECT * FROM platform_dead_letters
+            WHERE platform_id='soroush' AND platform_dead_letter_id=? AND status='open'
+        """ + (" FOR UPDATE" if USE_POSTGRES else ""), (str(dead_id),)).fetchone()
+        if shadow_dead is None:
+            db.rollback()
+            return {"ok": False, "reason": "platform_mirror_missing"}
 
         try:
             json.loads(row["response_plan"] or "[]")
@@ -1491,21 +1499,35 @@ def db_requeue_dead_letter(dead_letter_id):
             return {"ok": False, "reason": "partial_delivery"}
 
         if row["original_queue_id"] is not None:
-            delivery = db.execute("""
-                SELECT COUNT(*) AS n FROM delivery_outbox
-                WHERE queue_id = ? AND status IN ('sent', 'sending', 'uncertain')
+            legacy_receipts = db.execute("""
+                SELECT COUNT(*) AS total,
+                       SUM(CASE WHEN status IN ('sent','sending','uncertain') THEN 1 ELSE 0 END) AS ambiguous
+                FROM delivery_outbox WHERE queue_id = ?
             """, (row["original_queue_id"],)).fetchone()
-            if int(delivery["n"] or 0) > 0:
+            shadow_receipts = db.execute("""
+                SELECT COUNT(*) AS total,
+                       SUM(CASE WHEN status IN ('sent','sending','uncertain') THEN 1 ELSE 0 END) AS ambiguous
+                FROM platform_delivery_outbox
+                WHERE platform_id='soroush' AND platform_queue_id=?
+            """, (str(row["original_queue_id"]),)).fetchone()
+            if int(legacy_receipts["total"] or 0) != int(shadow_receipts["total"] or 0):
+                db.rollback()
+                return {"ok": False, "reason": "delivery_storage_mismatch"}
+            if int(legacy_receipts["ambiguous"] or 0) > 0 or int(shadow_receipts["ambiguous"] or 0) > 0:
                 db.rollback()
                 return {"ok": False, "reason": "delivery_ambiguous"}
 
-            # The original message is already in dead-letter storage. If all
-            # its outbox parts are still pending, none was sent; remove those
-            # obsolete receipts before creating the replacement queue item.
-            db.execute("""
+            legacy_deleted = db.execute("""
                 DELETE FROM delivery_outbox
                 WHERE queue_id = ? AND status = 'pending'
-            """, (row["original_queue_id"],))
+            """, (row["original_queue_id"],)).rowcount
+            shadow_deleted = db.execute("""
+                DELETE FROM platform_delivery_outbox
+                WHERE platform_id='soroush' AND platform_queue_id=? AND status='pending'
+            """, (str(row["original_queue_id"]),)).rowcount
+            if legacy_deleted != shadow_deleted:
+                db.rollback()
+                return {"ok": False, "reason": "delivery_storage_mismatch"}
 
         now = time.time()
         cursor = db.execute("""
@@ -1518,12 +1540,26 @@ def db_requeue_dead_letter(dead_letter_id):
             RETURNING id
         """, (row["chat_id"], row["message_text"], now))
         new_queue_id = cursor.fetchone()["id"]
+
+        db.execute("""
+            INSERT INTO platform_message_queue(
+                platform_id, platform_queue_id, update_id, platform_chat_id,
+                message_text, queued_at, attempts, status, retry_at,
+                response_index, lease_until, clear_history
+            ) VALUES('soroush', ?, NULL, ?, ?, ?, 0, 'pending', 0, 0, 0, 0)
+        """, (str(new_queue_id), row["chat_id"], row["message_text"], now))
+
         changed = db.execute("""
             UPDATE dead_letters
             SET status = 'requeued', requeued_at = ?, requeued_queue_id = ?
             WHERE id = ? AND status = 'open'
-        """, (now, new_queue_id, int(dead_letter_id))).rowcount
-        if changed != 1:
+        """, (now, new_queue_id, dead_id)).rowcount
+        shadow_changed = db.execute("""
+            UPDATE platform_dead_letters
+            SET status = 'requeued', requeued_at = ?, requeued_platform_queue_id = ?
+            WHERE platform_id='soroush' AND platform_dead_letter_id=? AND status='open'
+        """, (now, str(new_queue_id), str(dead_id))).rowcount
+        if changed != 1 or shadow_changed != 1:
             db.rollback()
             return {"ok": False, "reason": "race"}
         db.commit()
@@ -1544,30 +1580,98 @@ def db_cleanup_old_records():
     processed_cutoff = now - PROCESSED_UPDATE_RETENTION_DAYS * 86400
     dead_cutoff = now - DEAD_LETTER_RETENTION_DAYS * 86400
     history_cutoff = now - HISTORY_RETENTION_DAYS * 86400
+    delivery_cutoff = processed_cutoff
 
     with db_connect() as db:
-        db.execute("DELETE FROM processed_updates WHERE processed_at < ?", (processed_cutoff,))
-        delivery_cutoff = now - PROCESSED_UPDATE_RETENTION_DAYS * 86400
-        db.execute(
-            """DELETE FROM delivery_outbox
-               WHERE updated_at < ? AND status IN ('pending', 'sent', 'uncertain')
-                 AND NOT EXISTS (
-                     SELECT 1 FROM message_queue
-                     WHERE message_queue.id = delivery_outbox.queue_id
-                 )""",
-            (delivery_cutoff,),
-        )
-        db.execute("DELETE FROM dead_letters WHERE failed_at < ?", (dead_cutoff,))
-        db.execute("DELETE FROM conversation_history WHERE created_at < ?", (history_cutoff,))
-        db.execute("""
+        db.execute("BEGIN" if USE_POSTGRES else "BEGIN IMMEDIATE")
+
+        legacy_processed = db.execute(
+            "DELETE FROM processed_updates WHERE processed_at < ?",
+            (processed_cutoff,),
+        ).rowcount
+        shadow_processed = db.execute("""
+            DELETE FROM platform_processed_updates
+            WHERE platform_id='soroush' AND processed_at < ?
+        """, (processed_cutoff,)).rowcount
+        if legacy_processed != shadow_processed:
+            db.rollback()
+            logger.error("Processed-update retention parity mismatch legacy=%s shadow=%s",
+                         legacy_processed, shadow_processed)
+            return
+
+        legacy_outbox = db.execute("""
+            DELETE FROM delivery_outbox
+            WHERE updated_at < ? AND status IN ('pending', 'sent', 'uncertain')
+              AND NOT EXISTS (
+                  SELECT 1 FROM message_queue
+                  WHERE message_queue.id = delivery_outbox.queue_id
+              )
+        """, (delivery_cutoff,)).rowcount
+        shadow_outbox = db.execute("""
+            DELETE FROM platform_delivery_outbox
+            WHERE platform_id='soroush'
+              AND updated_at < ? AND status IN ('pending', 'sent', 'uncertain')
+              AND NOT EXISTS (
+                  SELECT 1 FROM platform_message_queue q
+                  WHERE q.platform_id='soroush'
+                    AND q.platform_queue_id=platform_delivery_outbox.platform_queue_id
+              )
+        """, (delivery_cutoff,)).rowcount
+        if legacy_outbox != shadow_outbox:
+            db.rollback()
+            logger.error("Outbox retention parity mismatch legacy=%s shadow=%s",
+                         legacy_outbox, shadow_outbox)
+            return
+
+        legacy_dead = db.execute(
+            "DELETE FROM dead_letters WHERE failed_at < ?",
+            (dead_cutoff,),
+        ).rowcount
+        shadow_dead = db.execute("""
+            DELETE FROM platform_dead_letters
+            WHERE platform_id='soroush' AND failed_at < ?
+        """, (dead_cutoff,)).rowcount
+        if legacy_dead != shadow_dead:
+            db.rollback()
+            logger.error("Dead-letter retention parity mismatch legacy=%s shadow=%s",
+                         legacy_dead, shadow_dead)
+            return
+
+        legacy_history = db.execute(
+            "DELETE FROM conversation_history WHERE created_at < ?",
+            (history_cutoff,),
+        ).rowcount
+        shadow_history = db.execute("""
+            DELETE FROM platform_conversation_history
+            WHERE platform_id='soroush' AND created_at < ?
+        """, (history_cutoff,)).rowcount
+        if legacy_history != shadow_history:
+            db.rollback()
+            logger.error("History age-retention parity mismatch legacy=%s shadow=%s",
+                         legacy_history, shadow_history)
+            return
+
+        legacy_history = db.execute("""
             DELETE FROM conversation_history
             WHERE chat_id NOT IN (
                 SELECT chat_id FROM conversation_history
                 GROUP BY chat_id ORDER BY MAX(created_at) DESC LIMIT ?
             )
-        """, (MAX_CONVERSATIONS,))
-        # Avoid a literal percent sign in SQL: psycopg treats it as a
-        # placeholder marker even inside a quoted LIKE pattern.
+        """, (MAX_CONVERSATIONS,)).rowcount
+        shadow_history = db.execute("""
+            DELETE FROM platform_conversation_history
+            WHERE platform_id='soroush'
+              AND platform_chat_id NOT IN (
+                  SELECT chat_id FROM conversation_history
+                  GROUP BY chat_id ORDER BY MAX(created_at) DESC LIMIT ?
+              )
+        """, (MAX_CONVERSATIONS,)).rowcount
+        if legacy_history != shadow_history:
+            db.rollback()
+            logger.error("History conversation-retention parity mismatch legacy=%s shadow=%s",
+                         legacy_history, shadow_history)
+            return
+
         weather_states = db.execute(
             "SELECT key, value FROM bot_state WHERE substr(key, 1, 16) = 'weather_pending_'"
         ).fetchall()
@@ -1578,6 +1682,7 @@ def db_cleanup_old_records():
                 expired = True
             if expired:
                 db.execute("DELETE FROM bot_state WHERE key = ?", (state["key"],))
+        db.commit()
         if not USE_POSTGRES:
             db.execute("PRAGMA wal_checkpoint(PASSIVE)")
 
@@ -1913,11 +2018,18 @@ def get_history(chat_id):
 
 
 def reset_history(chat_id):
+    normalized_chat_id = str(chat_id)
     with db_connect() as db:
+        db.execute("BEGIN" if USE_POSTGRES else "BEGIN IMMEDIATE")
         db.execute(
             "DELETE FROM conversation_history WHERE chat_id = ?",
-            (str(chat_id),),
+            (normalized_chat_id,),
         )
+        db.execute("""
+            DELETE FROM platform_conversation_history
+            WHERE platform_id='soroush' AND platform_chat_id=?
+        """, (normalized_chat_id,))
+        db.commit()
 
 
 # =========================================================

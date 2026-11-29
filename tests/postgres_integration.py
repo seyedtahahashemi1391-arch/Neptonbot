@@ -297,5 +297,38 @@ class PostgreSQLIntegrationTests(unittest.TestCase):
             bot._runtime_lock_acquired = previous_acquired
 
 
+    def test_platform_scoped_chat_storage_is_idempotent_on_postgres(self):
+        from platform_storage import (
+            initialize_platform_storage,
+            is_platform_feedback_pending,
+            set_platform_feedback_pending,
+        )
+
+        chat_id = self._chat_id("platform-storage")
+        with bot.db_connect() as db:
+            db.execute("""
+                INSERT INTO conversation_history(chat_id, role, content, created_at)
+                VALUES(?, 'user', 'platform storage integration', ?)
+            """, (chat_id, time.time()))
+            db.execute(
+                "INSERT INTO feedback_pending(chat_id) VALUES(?) ON CONFLICT(chat_id) DO NOTHING",
+                (chat_id,),
+            )
+            initialize_platform_storage(db)
+            initialize_platform_storage(db)
+
+            rows = db.execute("""
+                SELECT platform_chat_id, role, content
+                FROM platform_conversation_history
+                WHERE platform_id = 'soroush' AND platform_chat_id = ?
+            """, (chat_id,)).fetchall()
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["content"], "platform storage integration")
+            self.assertTrue(is_platform_feedback_pending(db, "soroush", chat_id))
+            self.assertFalse(is_platform_feedback_pending(db, "rubika", chat_id))
+            set_platform_feedback_pending(db, "rubika", chat_id, True)
+            self.assertTrue(is_platform_feedback_pending(db, "rubika", chat_id))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

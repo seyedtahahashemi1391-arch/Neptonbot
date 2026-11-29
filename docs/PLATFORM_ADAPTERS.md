@@ -131,3 +131,26 @@ Focused tests:
 ```bash
 python -m unittest tests.test_platform_storage -v
 ```
+
+## Phase 20B: platform-scoped chat state foundation
+
+The next additive slice introduces shadow storage for chat-scoped state:
+
+- `platform_conversation_history` stores history under the composite platform
+  and provider chat identity. Each legacy history row receives a stable
+  `legacy:{id}` entry key, so repeated initialization does not duplicate it.
+- `platform_feedback_pending` scopes pending feedback sessions by platform
+  and provider chat ID.
+- `platform_chat_key(platform_id, chat_id)` creates an unambiguous,
+  length-prefixed key for consumers that require one scalar identity.
+
+Initialization backfills the existing Soroush history and feedback state
+idempotently. SQLite unit tests and PostgreSQL integration coverage validate
+the migration and cross-platform isolation.
+
+This remains a shadow migration: live history, feedback, queue, outbox,
+dead-letter, and runtime lease operations still use their existing tables.
+No runtime reads or writes are switched, and no second platform is enabled.
+The queue/outbox migration must be designed as one transactionally safe unit
+with explicit handling for delivery receipts and uncertain sends before
+production activation.

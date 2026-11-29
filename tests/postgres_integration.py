@@ -524,6 +524,57 @@ class PostgreSQLIntegrationTests(unittest.TestCase):
             )
 
 
+
+    def test_platform_item_lifecycle_on_postgres(self):
+        import json
+        from runtime_storage import PlatformInboxStorage, PlatformRuntimeContext
+        from platform_storage import is_platform_feedback_pending
+
+        platform_id = f"life{self.suffix[:7]}"
+        context = PlatformRuntimeContext(platform_id)
+        chat_id = self._chat_id("lifecycle-chat")
+        with bot.db_connect() as db:
+            storage = PlatformInboxStorage(db)
+            db.execute("""
+                INSERT INTO platform_message_queue(
+                    platform_id,platform_queue_id,platform_chat_id,message_text,queued_at,
+                    status,locked_by,response_plan,response_index,history_user,
+                    history_assistant,feedback_action
+                ) VALUES(?, 'complete-1', ?, 'hello', ?, 'processing', 'worker-1', ?, 1,
+                         'question', 'answer', 'set')
+            """,(platform_id,chat_id,time.time(),json.dumps([{"chat_id":chat_id,"text":"reply"}])))
+            db.execute("""
+                INSERT INTO platform_delivery_outbox(
+                    platform_id,platform_queue_id,response_index,platform_chat_id,
+                    message_text,status,created_at,updated_at
+                ) VALUES(?, 'complete-1',0,?,'reply','sent',1,2)
+            """,(platform_id,chat_id))
+            db.commit()
+            self.assertTrue(storage.complete_item(context,"complete-1","worker-1"))
+            self.assertEqual(storage.get_history(context,chat_id,10),[
+                {"role":"user","content":"question"},
+                {"role":"assistant","content":"answer"},
+            ])
+            self.assertTrue(is_platform_feedback_pending(db,platform_id,chat_id))
+            db.execute("""
+                INSERT INTO platform_message_queue(
+                    platform_id,platform_queue_id,platform_chat_id,message_text,queued_at,status,locked_by
+                ) VALUES(?, 'retry-1', ?, 'retry message', ?, 'processing','worker-1')
+            """,(platform_id,chat_id,time.time()))
+            db.commit()
+            self.assertTrue(storage.retry_item(context,"retry-1","worker-1",time.time()+30,"retry"))
+            moved_claim=storage.claim_next(context,"worker-2",time.time()+31)
+            self.assertEqual(moved_claim["platform_queue_id"],"retry-1")
+            db.commit()
+            moved=storage.move_to_dead_letter(context,"retry-1","worker-2","terminal")
+            self.assertEqual(moved["platform_dead_letter_id"],"queue:retry-1")
+            count=db.execute("SELECT COUNT(*) AS n FROM platform_dead_letters WHERE platform_id=?",(platform_id,)).fetchone()["n"]
+            self.assertEqual(count,1)
+            db.execute("DELETE FROM platform_delivery_outbox WHERE platform_id=?",(platform_id,))
+            db.execute("DELETE FROM platform_dead_letters WHERE platform_id=?",(platform_id,))
+            db.execute("DELETE FROM platform_feedback_pending WHERE platform_id=?",(platform_id,))
+            db.execute("DELETE FROM platform_conversation_history WHERE platform_id=?",(platform_id,))
+
     def test_platform_claim_next_preserves_chat_order_on_postgres(self):
         from runtime_storage import PlatformInboxStorage, PlatformRuntimeContext
 

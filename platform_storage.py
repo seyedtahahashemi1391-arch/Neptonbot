@@ -845,7 +845,8 @@ def mirror_soroush_inbox_batch_in_transaction(
             ON CONFLICT(platform_id, platform_queue_id) DO NOTHING
         """, (queue_id, update_id, chat_id, message_text, queued_at))
 
-    set_platform_cursor(db, "soroush", next_cursor, float(updated_at))
+    if next_cursor is not None:
+        set_platform_cursor(db, "soroush", next_cursor, float(updated_at))
 
 
 

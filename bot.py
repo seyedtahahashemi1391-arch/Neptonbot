@@ -16,6 +16,7 @@ from requests.adapters import HTTPAdapter
 from flask import Flask, jsonify
 import sentry_sdk
 from platform_adapters import SoroushPlusAdapter
+from platform_storage import mirror_soroush_inbox_batch_in_transaction
 from sentry_sdk import metrics as sentry_metrics
 from sentry_sdk.integrations.logging import LoggingIntegration
 
@@ -772,7 +773,7 @@ def db_queue_stats():
 
 
 def db_enqueue_updates(prepared_updates, next_offset):
-    """Atomically persist a batch, deduplication markers and next polling offset."""
+    """Atomically persist legacy inbox rows and their Soroush platform mirror."""
     with db_connect() as db:
         db.execute("BEGIN IMMEDIATE")
         current_count = db.execute(
@@ -805,19 +806,25 @@ def db_enqueue_updates(prepared_updates, next_offset):
             return False
 
         now = time.time()
+        mirrored_processed = []
+        mirrored_queue = []
         for update_id, chat_id, message_text in unique_updates:
-            db.execute("""
+            cursor = db.execute("""
                 INSERT INTO message_queue(
                     update_id, chat_id, message_text, queued_at,
                     attempts, status, retry_at
                 ) VALUES (?, ?, ?, ?, 0, 'pending', 0)
+                RETURNING id
             """, (update_id, chat_id, message_text, now))
+            queue_id = cursor.fetchone()["id"]
+            mirrored_queue.append((queue_id, update_id, chat_id, message_text, now))
             if update_id is not None:
                 db.execute("""
                     INSERT INTO processed_updates(update_id, processed_at)
                     VALUES(?, ?)
                     ON CONFLICT(update_id) DO NOTHING
                 """, (update_id, now))
+                mirrored_processed.append((update_id, now))
 
         if next_offset is not None:
             db.execute("""
@@ -826,6 +833,15 @@ def db_enqueue_updates(prepared_updates, next_offset):
                 ON CONFLICT(key) DO UPDATE SET value = excluded.value
             """, (str(next_offset),))
 
+        # Shadow mirroring is part of this exact transaction. Any failure
+        # aborts both legacy and platform-scoped inbox writes.
+        mirror_soroush_inbox_batch_in_transaction(
+            db,
+            mirrored_processed,
+            mirrored_queue,
+            str(next_offset) if next_offset is not None else None,
+            now,
+        )
         db.commit()
 
     if unique_updates:

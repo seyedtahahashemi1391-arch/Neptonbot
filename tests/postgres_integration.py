@@ -408,6 +408,15 @@ class PostgreSQLIntegrationTests(unittest.TestCase):
             db.execute("DELETE FROM message_queue WHERE id=?",(queue_id,))
             db.execute("DELETE FROM processed_updates WHERE update_id=?",(update_id,))
             db.execute("DELETE FROM bot_state WHERE key='polling_offset' AND value=?",(str(update_id+1),))
+            # Initialization may have mirrored legacy queue fixtures created by
+            # earlier tests. Remove only shadow rows with no remaining legacy row.
+            db.execute("""
+                DELETE FROM platform_message_queue
+                WHERE platform_id='soroush'
+                  AND platform_queue_id NOT IN (
+                      SELECT CAST(id AS TEXT) FROM message_queue
+                  )
+            """)
 
     def test_platform_inbox_batch_is_atomic_on_postgres(self):
         from platform_storage import (

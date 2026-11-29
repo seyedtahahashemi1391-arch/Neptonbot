@@ -2495,8 +2495,8 @@ def register_bot_commands():
         {"command": "reset", "description": "پاک کردن حافظه گفتگو"},
     ]
     try:
-        result = get_soroush_adapter().register_commands(commands)
-        if not api_result_is_success(result):
+        registered = get_soroush_adapter().register_commands(commands)
+        if not registered:
             logger.warning("Could not register bot commands")
             return False
         logger.info("Bot commands registered")
@@ -2535,8 +2535,6 @@ def split_message(text, limit=MAX_MESSAGE_LENGTH):
 def send_one_message(chat_id, text, reply_markup=None):
     if not isinstance(text, str) or not text:
         raise PermanentAPIError("Refusing to send an empty message")
-    payload = {"chat_id": str(chat_id), "text": text}
-    if reply_markup is not None:        payload["reply_markup"] = reply_markup
     sent = get_soroush_adapter().send_message(chat_id, text, reply_markup)
     if not sent:
         raise RetryableDeliveryError("Soroush did not confirm sendMessage success")
@@ -3382,7 +3380,6 @@ def polling_loop():
                     logger.exception("Database cleanup failed")
                 last_cleanup = time.monotonic()
 
-            payload = {"offset": offset} if offset is not None else {}
             started = time.perf_counter()
             data = get_soroush_adapter().fetch_raw_updates(offset)
             logger.debug("TIMING get_updates_ms=%.0f", (time.perf_counter() - started) * 1000)

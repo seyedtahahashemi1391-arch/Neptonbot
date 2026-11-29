@@ -190,3 +190,115 @@ def is_platform_feedback_pending(
         WHERE platform_id = ? AND platform_chat_id = ?
     """, (platform_id, chat_id)).fetchone()
     return row is not None
+
+
+def initialize_platform_delivery_storage(db: Any) -> None:
+    """Create and refresh Soroush shadow copies of durable queue/delivery state."""
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS platform_message_queue (
+            platform_id TEXT NOT NULL, platform_queue_id TEXT NOT NULL,
+            update_id TEXT, platform_chat_id TEXT NOT NULL, message_text TEXT NOT NULL,
+            queued_at DOUBLE PRECISION NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'pending', retry_at DOUBLE PRECISION NOT NULL DEFAULT 0,
+            last_error TEXT, response_plan TEXT, response_index INTEGER NOT NULL DEFAULT 0,
+            lease_until DOUBLE PRECISION NOT NULL DEFAULT 0, locked_by TEXT,
+            history_user TEXT, history_assistant TEXT, clear_history INTEGER NOT NULL DEFAULT 0,
+            feedback_action TEXT, PRIMARY KEY(platform_id, platform_queue_id)
+        )
+    """)
+    db.execute("""
+        CREATE INDEX IF NOT EXISTS idx_platform_queue_ready
+        ON platform_message_queue(platform_id, status, retry_at, platform_queue_id)
+    """)
+    db.execute("""
+        CREATE INDEX IF NOT EXISTS idx_platform_queue_chat
+        ON platform_message_queue(platform_id, platform_chat_id, platform_queue_id)
+    """)
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS platform_delivery_outbox (
+            platform_id TEXT NOT NULL, platform_queue_id TEXT NOT NULL,
+            response_index INTEGER NOT NULL, platform_chat_id TEXT NOT NULL,
+            message_text TEXT NOT NULL, reply_markup TEXT,
+            status TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0,
+            created_at DOUBLE PRECISION NOT NULL, updated_at DOUBLE PRECISION NOT NULL,
+            last_error TEXT, PRIMARY KEY(platform_id, platform_queue_id, response_index)
+        )
+    """)
+    db.execute("""
+        CREATE INDEX IF NOT EXISTS idx_platform_outbox_status
+        ON platform_delivery_outbox(platform_id, status, updated_at)
+    """)
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS platform_dead_letters (
+            platform_id TEXT NOT NULL, platform_dead_letter_id TEXT NOT NULL,
+            original_platform_queue_id TEXT, update_id TEXT,
+            platform_chat_id TEXT NOT NULL, message_text TEXT NOT NULL,
+            response_plan TEXT, response_index INTEGER NOT NULL DEFAULT 0,
+            attempts INTEGER NOT NULL, last_error TEXT, failed_at DOUBLE PRECISION NOT NULL,
+            status TEXT NOT NULL DEFAULT 'open', requeued_at DOUBLE PRECISION,
+            requeued_platform_queue_id TEXT,
+            PRIMARY KEY(platform_id, platform_dead_letter_id)
+        )
+    """)
+    db.execute("""
+        CREATE INDEX IF NOT EXISTS idx_platform_dead_letters_status
+        ON platform_dead_letters(platform_id, status, failed_at)
+    """)
+    # Refresh mutable snapshots on startup until cutover; never reinterpret
+    # sending/uncertain receipts as pending sends.
+    db.execute("""
+        INSERT INTO platform_message_queue(
+            platform_id, platform_queue_id, update_id, platform_chat_id, message_text,
+            queued_at, attempts, status, retry_at, last_error, response_plan,
+            response_index, lease_until, locked_by, history_user, history_assistant,
+            clear_history, feedback_action
+        )
+        SELECT 'soroush', CAST(id AS TEXT), CAST(update_id AS TEXT), chat_id, message_text,
+               queued_at, attempts, status, retry_at, last_error, response_plan,
+               response_index, lease_until, locked_by, history_user, history_assistant,
+               clear_history, feedback_action
+        FROM message_queue WHERE 1=1
+        ON CONFLICT(platform_id, platform_queue_id) DO UPDATE SET
+            update_id=excluded.update_id, platform_chat_id=excluded.platform_chat_id,
+            message_text=excluded.message_text, queued_at=excluded.queued_at,
+            attempts=excluded.attempts, status=excluded.status, retry_at=excluded.retry_at,
+            last_error=excluded.last_error, response_plan=excluded.response_plan,
+            response_index=excluded.response_index, lease_until=excluded.lease_until,
+            locked_by=excluded.locked_by, history_user=excluded.history_user,
+            history_assistant=excluded.history_assistant,
+            clear_history=excluded.clear_history, feedback_action=excluded.feedback_action
+    """)
+    db.execute("""
+        INSERT INTO platform_delivery_outbox(
+            platform_id, platform_queue_id, response_index, platform_chat_id,
+            message_text, reply_markup, status, attempts, created_at, updated_at, last_error
+        )
+        SELECT 'soroush', CAST(queue_id AS TEXT), response_index, chat_id,
+               message_text, reply_markup, status, attempts, created_at, updated_at, last_error
+        FROM delivery_outbox WHERE 1=1
+        ON CONFLICT(platform_id, platform_queue_id, response_index) DO UPDATE SET
+            platform_chat_id=excluded.platform_chat_id, message_text=excluded.message_text,
+            reply_markup=excluded.reply_markup, status=excluded.status,
+            attempts=excluded.attempts, created_at=excluded.created_at,
+            updated_at=excluded.updated_at, last_error=excluded.last_error
+    """)
+    db.execute("""
+        INSERT INTO platform_dead_letters(
+            platform_id, platform_dead_letter_id, original_platform_queue_id, update_id,
+            platform_chat_id, message_text, response_plan, response_index, attempts,
+            last_error, failed_at, status, requeued_at, requeued_platform_queue_id
+        )
+        SELECT 'soroush', CAST(id AS TEXT), CAST(original_queue_id AS TEXT),
+               CAST(update_id AS TEXT), chat_id, message_text, response_plan,
+               response_index, attempts, last_error, failed_at, status,
+               requeued_at, CAST(requeued_queue_id AS TEXT)
+        FROM dead_letters WHERE 1=1
+        ON CONFLICT(platform_id, platform_dead_letter_id) DO UPDATE SET
+            original_platform_queue_id=excluded.original_platform_queue_id,
+            update_id=excluded.update_id, platform_chat_id=excluded.platform_chat_id,
+            message_text=excluded.message_text, response_plan=excluded.response_plan,
+            response_index=excluded.response_index, attempts=excluded.attempts,
+            last_error=excluded.last_error, failed_at=excluded.failed_at,
+            status=excluded.status, requeued_at=excluded.requeued_at,
+            requeued_platform_queue_id=excluded.requeued_platform_queue_id
+    """)

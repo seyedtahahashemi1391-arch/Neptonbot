@@ -330,5 +330,43 @@ class PostgreSQLIntegrationTests(unittest.TestCase):
             self.assertTrue(is_platform_feedback_pending(db, "rubika", chat_id))
 
 
+
+    def test_platform_delivery_shadow_migration_preserves_uncertain_receipt(self):
+        from platform_storage import initialize_platform_delivery_storage
+        chat_id = self._chat_id("platform-delivery")
+        now = time.time()
+        with bot.db_connect() as db:
+            queue = db.execute("""
+                INSERT INTO message_queue(update_id, chat_id, message_text, queued_at,
+                    attempts, status, retry_at, response_index, lease_until, clear_history)
+                VALUES(?, ?, 'delivery migration', ?, 2, 'processing', 0, 1, ?, 0)
+                RETURNING id
+            """, (self._update_id(), chat_id, now, now + 60)).fetchone()
+            qid = queue["id"]
+            db.execute("""
+                INSERT INTO delivery_outbox(queue_id, response_index, chat_id, message_text,
+                    status, attempts, created_at, updated_at, last_error)
+                VALUES(?, 1, ?, 'reply', 'uncertain', 1, ?, ?, 'provider timeout')
+            """, (qid, chat_id, now, now))
+            dead = db.execute("""
+                INSERT INTO dead_letters(original_queue_id, update_id, chat_id, message_text,
+                    response_index, attempts, last_error, failed_at)
+                VALUES(?, ?, ?, 'delivery migration', 1, 3, 'ambiguous', ?)
+                RETURNING id
+            """, (qid, self._update_id(), chat_id, now)).fetchone()
+            initialize_platform_delivery_storage(db)
+            initialize_platform_delivery_storage(db)
+            receipt = db.execute("""
+                SELECT status, last_error FROM platform_delivery_outbox
+                WHERE platform_id='soroush' AND platform_queue_id=? AND response_index=1
+            """, (str(qid),)).fetchone()
+            self.assertEqual((receipt["status"], receipt["last_error"]),
+                             ("uncertain", "provider timeout"))
+            dead_row = db.execute("""
+                SELECT original_platform_queue_id FROM platform_dead_letters
+                WHERE platform_id='soroush' AND platform_dead_letter_id=?
+            """, (str(dead["id"]),)).fetchone()
+            self.assertEqual(dead_row["original_platform_queue_id"], str(qid))
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

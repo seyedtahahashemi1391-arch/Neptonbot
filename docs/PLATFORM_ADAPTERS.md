@@ -154,3 +154,25 @@ No runtime reads or writes are switched, and no second platform is enabled.
 The queue/outbox migration must be designed as one transactionally safe unit
 with explicit handling for delivery receipts and uncertain sends before
 production activation.
+
+
+## Phase 20C: platform-scoped durable delivery shadow storage
+
+This slice adds `platform_message_queue`, `platform_delivery_outbox`, and
+`platform_dead_letters`. Queue rows preserve retry state, worker leases,
+response plans, and chat ordering. Outbox rows preserve each response part and
+its exact state, including `sending` and `uncertain`. Dead letters preserve
+references to original and replacement queue IDs.
+
+Soroush rows are copied during database initialization after legacy tables
+exist. Mutable queue, receipt, and dead-letter snapshots are refreshed
+idempotently on startup. Provider identifiers are text and namespaced by
+platform; raw chat IDs are unchanged.
+
+This is still a shadow migration. Live workers continue using legacy tables.
+No worker reads or writes the new tables, no provider is activated, and no
+delivery state is rewritten. In particular, `sending` and `uncertain`
+receipts are copied verbatim and never converted into retryable pending sends.
+Runtime cutover remains a separate gate requiring coherent migration of
+polling cursors, deduplication, queue, outbox, dead letters, history, feedback,
+and runtime ownership, with rollback and reconciliation.

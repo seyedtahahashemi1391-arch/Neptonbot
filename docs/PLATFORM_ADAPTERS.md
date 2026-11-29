@@ -106,3 +106,28 @@ platform-scoped inbox/outbox/history/cursors, add independent runtime leasing
 and polling ownership per platform, verify live API behavior with a dedicated
 Rubika test bot, and test retry/uncertain-delivery behavior. None of those
 production switches are changed by this PR.
+
+
+## Phase 20A: platform-scoped durable state foundation
+
+The first storage slice adds three additive tables:
+
+- `platform_polling_state`: one opaque cursor per platform.
+- `platform_processed_updates`: deduplication identifiers scoped by platform.
+- `platform_runtime_leases`: a future per-platform ownership lease.
+
+Initialization idempotently copies the existing Soroush polling cursor and
+processed update IDs into the new tables. The cursor is preserved as text;
+provider cursors must be treated as opaque values.
+
+This slice deliberately does **not** switch production polling, workers, queue,
+history, feedback, or outbox reads/writes to these tables. It also does not
+activate a second runtime lease. The existing Soroush path remains authoritative
+until all chat identity and durable delivery tables can be migrated together
+without changing retry or uncertain-delivery semantics.
+
+Focused tests:
+
+```bash
+python -m unittest tests.test_platform_storage -v
+```

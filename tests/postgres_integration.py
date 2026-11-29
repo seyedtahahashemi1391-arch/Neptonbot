@@ -569,6 +569,7 @@ class PostgreSQLIntegrationTests(unittest.TestCase):
             self.assertEqual(len(rows), 2)
             self.assertEqual([row["status"] for row in rows], ["pending", "pending"])
             self.assertEqual(rows[1]["message_text"], "reply two")
+            db.commit()
             self.assertFalse(storage.persist_response_plan(
                 context, queue_id, "worker-1",
                 [{"chat_id": chat_id, "text": "replacement"}], now + 180,

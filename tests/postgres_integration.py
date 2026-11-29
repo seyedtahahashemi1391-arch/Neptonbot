@@ -378,5 +378,68 @@ class PostgreSQLIntegrationTests(unittest.TestCase):
             initialize_platform_delivery_storage(db)
             report = audit_platform_delivery_storage(db, "soroush")
             self.assertTrue(report["ok"], report)
+
+    def test_platform_transaction_commits_and_rolls_back_as_one_unit(self):
+        from platform_storage import (
+            get_platform_cursor,
+            initialize_platform_storage,
+            mark_platform_update_processed,
+            platform_transaction,
+            set_platform_cursor,
+        )
+
+        platform_id = f"ci{self.suffix[:8]}"
+        with bot.db_connect() as db:
+            initialize_platform_storage(db)
+            with platform_transaction(db):
+                self.assertTrue(
+                    mark_platform_update_processed(
+                        db, platform_id, "opaque-update-1", time.time()
+                    )
+                )
+                set_platform_cursor(
+                    db, platform_id, "opaque/cursor?after=1", time.time()
+                )
+
+            self.assertEqual(
+                get_platform_cursor(db, platform_id), "opaque/cursor?after=1"
+            )
+
+            with self.assertRaisesRegex(RuntimeError, "simulated PostgreSQL failure"):
+                with platform_transaction(db):
+                    mark_platform_update_processed(
+                        db, platform_id, "opaque-update-2", time.time()
+                    )
+                    set_platform_cursor(
+                        db, platform_id, "opaque/cursor?after=2", time.time()
+                    )
+                    raise RuntimeError("simulated PostgreSQL failure")
+
+            self.assertEqual(
+                get_platform_cursor(db, platform_id), "opaque/cursor?after=1"
+            )
+            count = db.execute(
+                "SELECT COUNT(*) AS n FROM platform_processed_updates "
+                "WHERE platform_id = ?",
+                (platform_id,),
+            ).fetchone()["n"]
+            self.assertEqual(count, 1)
+
+            with self.assertRaisesRegex(RuntimeError, "nested transactions"):
+                with platform_transaction(db):
+                    with platform_transaction(db):
+                        self.fail("nested transaction body must not execute")
+
+            self.assertFalse(db.in_transaction)
+            db.execute(
+                "DELETE FROM platform_processed_updates WHERE platform_id = ?",
+                (platform_id,),
+            )
+            db.execute(
+                "DELETE FROM platform_polling_state WHERE platform_id = ?",
+                (platform_id,),
+            )
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

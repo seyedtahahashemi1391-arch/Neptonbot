@@ -170,6 +170,16 @@ class PlatformInboxAdapterTests(unittest.TestCase):
                 PRIMARY KEY(platform_id, platform_chat_id)
             )
         """)
+        self.db.execute("""
+            CREATE TABLE platform_delivery_outbox (
+                platform_id TEXT NOT NULL, platform_queue_id TEXT NOT NULL,
+                response_index INTEGER NOT NULL, platform_chat_id TEXT NOT NULL,
+                message_text TEXT NOT NULL, reply_markup TEXT,
+                status TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0,
+                created_at REAL NOT NULL, updated_at REAL NOT NULL, last_error TEXT,
+                PRIMARY KEY(platform_id, platform_queue_id, response_index)
+            )
+        """)
         self.storage = PlatformInboxStorage(self.db)
         self.context = PlatformRuntimeContext("rubika")
 
@@ -261,3 +271,64 @@ class PlatformInboxAdapterTests(unittest.TestCase):
             with self.subTest(limit=limit):
                 with self.assertRaises(ValueError):
                     self.storage.get_history(self.context, "chat-1", limit)
+
+
+    def test_delivery_adapter_compare_and_set_and_uncertain_quarantine(self):
+        self.db.execute("""
+            INSERT INTO platform_delivery_outbox(
+                platform_id, platform_queue_id, response_index, platform_chat_id,
+                message_text, status, attempts, created_at, updated_at
+            ) VALUES('rubika', 'q-1', 0, 'chat-1', 'reply', 'pending', 0, 1, 1)
+        """)
+        self.assertTrue(self.storage.transition_delivery(
+            self.context, "q-1", 0, "pending", "sending"
+        ))
+        sending = self.storage.get_delivery(self.context, "q-1", 0)
+        self.assertEqual(sending["status"], "sending")
+        self.assertEqual(sending["attempts"], 1)
+        self.assertFalse(self.storage.transition_delivery(
+            self.context, "q-1", 0, "pending", "sending"
+        ))
+        self.assertTrue(self.storage.transition_delivery(
+            self.context, "q-1", 0, "sending", "uncertain", "provider timeout"
+        ))
+        uncertain = self.storage.get_delivery(self.context, "q-1", 0)
+        self.assertEqual(uncertain["status"], "uncertain")
+        self.assertEqual(uncertain["last_error"], "provider timeout")
+        with self.assertRaisesRegex(ValueError, "uncertain deliveries"):
+            self.storage.transition_delivery(
+                self.context, "q-1", 0, "uncertain", "pending", "retry"
+            )
+        self.assertEqual(
+            self.storage.get_delivery(self.context, "q-1", 0)["status"],
+            "uncertain",
+        )
+
+    def test_delivery_adapter_only_allows_definite_retry_from_sending(self):
+        self.db.executemany("""
+            INSERT INTO platform_delivery_outbox(
+                platform_id, platform_queue_id, response_index, platform_chat_id,
+                message_text, status, attempts, created_at, updated_at
+            ) VALUES(?, ?, 0, 'chat', 'reply', ?, 1, 1, 1)
+        """, [
+            ("rubika", "q-safe", "sending"),
+            ("soroush", "q-other-platform", "pending"),
+        ])
+        self.assertTrue(self.storage.transition_delivery(
+            self.context, "q-safe", 0, "sending", "pending", "definite rejection"
+        ))
+        self.assertEqual(
+            self.storage.get_delivery(self.context, "q-safe", 0)["last_error"],
+            "definite rejection",
+        )
+        self.assertIsNone(self.storage.get_delivery(self.context, "q-other-platform", 0))
+        with self.assertRaises(ValueError):
+            self.storage.transition_delivery(
+                self.context, "q-safe", 0, "pending", "sent"
+            )
+
+    def test_delivery_adapter_validates_identity_and_index(self):
+        with self.assertRaises(ValueError):
+            self.storage.get_delivery(self.context, "q", -1)
+        with self.assertRaises(ValueError):
+            self.storage.transition_delivery(self.context, "q", True, "pending", "sending")

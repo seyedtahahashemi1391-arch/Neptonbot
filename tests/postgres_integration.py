@@ -524,6 +524,47 @@ class PostgreSQLIntegrationTests(unittest.TestCase):
             )
 
 
+    def test_platform_delivery_adapter_cas_and_uncertain_quarantine_on_postgres(self):
+        from runtime_storage import PlatformInboxStorage, PlatformRuntimeContext
+
+        platform_id = f"deliv{self.suffix[:7]}"
+        queue_id = f"q-{self.suffix}"
+        chat_id = self._chat_id("delivery-adapter")
+        context = PlatformRuntimeContext(platform_id)
+        now = time.time()
+        with bot.db_connect() as db:
+            storage = PlatformInboxStorage(db)
+            db.execute("""
+                INSERT INTO platform_delivery_outbox(
+                    platform_id, platform_queue_id, response_index, platform_chat_id,
+                    message_text, status, attempts, created_at, updated_at
+                ) VALUES(?, ?, 0, ?, 'reply', 'pending', 0, ?, ?)
+            """, (platform_id, queue_id, chat_id, now, now))
+            self.assertTrue(storage.transition_delivery(
+                context, queue_id, 0, "pending", "sending"
+            ))
+            receipt = storage.get_delivery(context, queue_id, 0)
+            self.assertEqual(receipt["status"], "sending")
+            self.assertEqual(receipt["attempts"], 1)
+            self.assertTrue(storage.transition_delivery(
+                context, queue_id, 0, "sending", "uncertain", "provider timeout"
+            ))
+            with self.assertRaisesRegex(ValueError, "uncertain deliveries"):
+                storage.transition_delivery(
+                    context, queue_id, 0, "uncertain", "pending"
+                )
+            self.assertEqual(
+                storage.get_delivery(context, queue_id, 0)["status"], "uncertain"
+            )
+            self.assertFalse(storage.transition_delivery(
+                context, queue_id, 0, "sending", "sent"
+            ))
+            db.execute("""
+                DELETE FROM platform_delivery_outbox
+                WHERE platform_id = ? AND platform_queue_id = ?
+            """, (platform_id, queue_id))
+
+
     def test_platform_history_and_feedback_adapter_on_postgres(self):
         from platform_storage import (
             get_platform_history,

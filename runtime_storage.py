@@ -194,3 +194,39 @@ class PlatformInboxStorage:
         set_platform_feedback_pending(
             self._db, context.platform_id, chat_id, pending
         )
+
+
+    def get_delivery(
+        self, context: PlatformRuntimeContext, queue_id: str, response_index: int
+    ) -> Mapping[str, Any] | None:
+        from platform_storage import get_platform_delivery
+
+        if not isinstance(context, PlatformRuntimeContext):
+            raise TypeError("context must be a PlatformRuntimeContext")
+        if isinstance(response_index, bool) or not isinstance(response_index, int) or response_index < 0:
+            raise ValueError("response_index must be a non-negative integer")
+        return get_platform_delivery(
+            self._db, context.platform_id, queue_id, response_index
+        )
+
+    def transition_delivery(
+        self,
+        context: PlatformRuntimeContext,
+        queue_id: str,
+        response_index: int,
+        expected_status: str,
+        new_status: str,
+        reason: str | None = None,
+    ) -> bool:
+        from platform_storage import transition_platform_delivery
+
+        if not isinstance(context, PlatformRuntimeContext):
+            raise TypeError("context must be a PlatformRuntimeContext")
+        if isinstance(response_index, bool) or not isinstance(response_index, int) or response_index < 0:
+            raise ValueError("response_index must be a non-negative integer")
+        if reason is not None and not isinstance(reason, str):
+            raise ValueError("reason must be a string or None")
+        return transition_platform_delivery(
+            self._db, context.platform_id, queue_id, response_index,
+            expected_status, new_status, reason,
+        )

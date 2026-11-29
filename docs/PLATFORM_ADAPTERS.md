@@ -36,9 +36,13 @@ documentation before implementing or deploying a Rubika adapter.
 
 ## Validation
 
-Run:
+The repository's existing `NeptonBot CI` workflow is the authoritative check.
+It installs the project requirements, runs the complete unit-test suite, and
+runs PostgreSQL integration tests. This adapter change is covered by the same
+suite; avoid adding a duplicate workflow that competes with the existing checks.
+
+For a local focused run:
 
 ```bash
-python -m compileall -q .
-python -m unittest discover -s tests -p "test_*.py" -v
+python -m unittest tests.test_platform_adapters -v
 ```

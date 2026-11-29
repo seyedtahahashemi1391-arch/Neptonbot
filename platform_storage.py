@@ -202,27 +202,48 @@ def claim_platform_next(
     worker_id: str,
     now: float,
 ) -> dict[str, Any] | None:
-    """Atomically claim the oldest eligible item without overtaking chat work.
-
-    SQLite callers serialize through BEGIN IMMEDIATE. PostgreSQL callers lock
-    the selected row with SKIP LOCKED so workers can claim different chats in
-    parallel. Expired processing leases are returned to pending before claim.
-    """
+    """Claim the oldest eligible item and quarantine ambiguous expired sends."""
     platform_id = _platform_id(platform_id)
     if not isinstance(worker_id, str) or not worker_id or len(worker_id) > 256:
         raise ValueError("worker_id must contain 1..256 characters")
-    if isinstance(now, bool) or not isinstance(now, (int, float)):
-        raise ValueError("now must be a finite timestamp")
-    if not math.isfinite(float(now)):
+    if isinstance(now, bool) or not isinstance(now, (int, float)) or not math.isfinite(float(now)):
         raise ValueError("now must be a finite timestamp")
     now = float(now)
     lease_until = now + PLATFORM_WORKER_LEASE_SECONDS
 
     with platform_transaction(db):
-        db.execute("""
-            UPDATE platform_message_queue
-            SET status = 'pending', locked_by = NULL, lease_until = 0
+        expired = db.execute("""
+            SELECT platform_queue_id
+            FROM platform_message_queue
             WHERE platform_id = ? AND status = 'processing' AND lease_until < ?
+        """, (platform_id, now)).fetchall()
+        for expired_row in expired:
+            expired_id = _platform_queue_id(expired_row["platform_queue_id"])
+            # A crash after provider acceptance but before receipt persistence is
+            # ambiguous. Never make an expired 'sending' receipt retryable.
+            db.execute("""
+                UPDATE platform_delivery_outbox
+                SET status = 'uncertain', updated_at = ?,
+                    last_error = 'worker lease expired while delivery was sending'
+                WHERE platform_id = ? AND platform_queue_id = ? AND status = 'sending'
+            """, (now, platform_id, expired_id))
+        db.execute("""
+            UPDATE platform_message_queue AS q
+            SET status = CASE WHEN EXISTS (
+                    SELECT 1 FROM platform_delivery_outbox AS d
+                    WHERE d.platform_id = q.platform_id
+                      AND d.platform_queue_id = q.platform_queue_id
+                      AND d.status = 'uncertain'
+                ) THEN 'blocked' ELSE 'pending' END,
+                locked_by = NULL, lease_until = 0,
+                last_error = CASE WHEN EXISTS (
+                    SELECT 1 FROM platform_delivery_outbox AS d
+                    WHERE d.platform_id = q.platform_id
+                      AND d.platform_queue_id = q.platform_queue_id
+                      AND d.status = 'uncertain'
+                ) THEN 'delivery outcome uncertain; manual review required'
+                ELSE q.last_error END
+            WHERE q.platform_id = ? AND q.status = 'processing' AND q.lease_until < ?
         """, (platform_id, now))
 
         eligible_sql = """
@@ -232,8 +253,7 @@ def claim_platform_next(
               AND q.status = 'pending'
               AND q.retry_at <= ?
               AND NOT EXISTS (
-                  SELECT 1
-                  FROM platform_message_queue AS earlier
+                  SELECT 1 FROM platform_message_queue AS earlier
                   WHERE earlier.platform_id = q.platform_id
                     AND earlier.platform_chat_id = q.platform_chat_id
                     AND (
@@ -253,13 +273,10 @@ def claim_platform_next(
             ORDER BY q.queued_at, LENGTH(q.platform_queue_id), q.platform_queue_id
             LIMIT 1
         """
-        # Lock only the selected queue row. A locked oldest item remains an
-        # ordering barrier for later messages in the same chat.
         claim_sql = eligible_sql + " FOR UPDATE OF q SKIP LOCKED" if getattr(db, "is_postgres", False) else eligible_sql
         row = db.execute(claim_sql, (platform_id, now)).fetchone()
         if row is None:
             return None
-
         queue_id = _platform_queue_id(row["platform_queue_id"])
         changed = db.execute("""
             UPDATE platform_message_queue
@@ -268,11 +285,8 @@ def claim_platform_next(
         """, (worker_id, lease_until, platform_id, queue_id)).rowcount
         if changed != 1:
             return None
-
         claimed = dict(row)
-        claimed["status"] = "processing"
-        claimed["locked_by"] = worker_id
-        claimed["lease_until"] = lease_until
+        claimed.update(status="processing", locked_by=worker_id, lease_until=lease_until)
         return claimed
 
 
@@ -453,6 +467,169 @@ def transition_platform_delivery(
         response_index, expected_status,
     )).rowcount
     return changed == 1
+
+
+
+PLATFORM_MAX_HISTORY_MESSAGES = 40
+
+
+def complete_platform_item(
+    db: Any, platform_id: str, queue_id: str | int, worker_id: str
+) -> bool:
+    """Atomically apply conversation effects and remove a fully delivered item."""
+    platform_id = _platform_id(platform_id)
+    queue_id = _platform_queue_id(queue_id)
+    if not isinstance(worker_id, str) or not worker_id or len(worker_id) > 256:
+        raise ValueError("worker_id must contain 1..256 characters")
+
+    with platform_transaction(db):
+        row = db.execute("""
+            SELECT * FROM platform_message_queue
+            WHERE platform_id = ? AND platform_queue_id = ?
+              AND status = 'processing' AND locked_by = ?
+        """ + (" FOR UPDATE" if getattr(db, "is_postgres", False) else ""),
+        (platform_id, queue_id, worker_id)).fetchone()
+        if row is None or row["response_plan"] is None:
+            return False
+        try:
+            plan = json.loads(row["response_plan"])
+        except (TypeError, ValueError) as exc:
+            raise RuntimeError("Stored platform response plan is invalid JSON") from exc
+        if not isinstance(plan, list):
+            raise RuntimeError("Stored platform response plan is not a list")
+        if int(row["response_index"] or 0) != len(plan):
+            return False
+        pending = db.execute("""
+            SELECT COUNT(*) AS n FROM platform_delivery_outbox
+            WHERE platform_id = ? AND platform_queue_id = ? AND status <> 'sent'
+        """, (platform_id, queue_id)).fetchone()["n"]
+        total = db.execute("""
+            SELECT COUNT(*) AS n FROM platform_delivery_outbox
+            WHERE platform_id = ? AND platform_queue_id = ?
+        """, (platform_id, queue_id)).fetchone()["n"]
+        if int(pending) or int(total) != len(plan):
+            return False
+
+        chat_id = _chat_id(row["platform_chat_id"])
+        now = time.time()
+        if row["clear_history"]:
+            db.execute("""
+                DELETE FROM platform_conversation_history
+                WHERE platform_id = ? AND platform_chat_id = ?
+            """, (platform_id, chat_id))
+        elif row["history_user"] is not None and row["history_assistant"] is not None:
+            db.executemany("""
+                INSERT INTO platform_conversation_history(
+                    platform_id, platform_chat_id, entry_id, role, content, created_at
+                ) VALUES(?, ?, ?, ?, ?, ?)
+                ON CONFLICT(platform_id, entry_id) DO NOTHING
+            """, (
+                (platform_id, chat_id, f"queue:{queue_id}:user", "user", row["history_user"], now),
+                (platform_id, chat_id, f"queue:{queue_id}:assistant", "assistant", row["history_assistant"], now),
+            ))
+            db.execute("""
+                DELETE FROM platform_conversation_history
+                WHERE platform_id = ? AND platform_chat_id = ?
+                  AND entry_id NOT IN (
+                    SELECT entry_id FROM platform_conversation_history
+                    WHERE platform_id = ? AND platform_chat_id = ?
+                    ORDER BY created_at DESC, entry_id DESC LIMIT ?
+                  )
+            """, (platform_id, chat_id, platform_id, chat_id, PLATFORM_MAX_HISTORY_MESSAGES))
+
+        if row["feedback_action"] == "set":
+            set_platform_feedback_pending(db, platform_id, chat_id, True)
+        elif row["feedback_action"] == "clear":
+            set_platform_feedback_pending(db, platform_id, chat_id, False)
+
+        db.execute("""
+            DELETE FROM platform_message_queue
+            WHERE platform_id = ? AND platform_queue_id = ?
+              AND status = 'processing' AND locked_by = ?
+        """, (platform_id, queue_id, worker_id))
+        return True
+
+
+def retry_platform_item(
+    db: Any, platform_id: str, queue_id: str | int, worker_id: str,
+    retry_at: float, reason: str,
+) -> bool:
+    """Release a worker-owned item only when no delivery may have succeeded."""
+    platform_id = _platform_id(platform_id)
+    queue_id = _platform_queue_id(queue_id)
+    if not isinstance(worker_id, str) or not worker_id or len(worker_id) > 256:
+        raise ValueError("worker_id must contain 1..256 characters")
+    if isinstance(retry_at, bool) or not isinstance(retry_at, (int, float)) or not math.isfinite(float(retry_at)):
+        raise ValueError("retry_at must be a finite timestamp")
+    if not isinstance(reason, str):
+        raise ValueError("reason must be a string")
+    with platform_transaction(db):
+        row = db.execute("""
+            SELECT 1 FROM platform_message_queue
+            WHERE platform_id = ? AND platform_queue_id = ?
+              AND status = 'processing' AND locked_by = ?
+        """, (platform_id, queue_id, worker_id)).fetchone()
+        if row is None:
+            return False
+        unsafe = db.execute("""
+            SELECT 1 FROM platform_delivery_outbox
+            WHERE platform_id = ? AND platform_queue_id = ?
+              AND status IN ('sent', 'sending', 'uncertain')
+            LIMIT 1
+        """, (platform_id, queue_id)).fetchone()
+        if unsafe is not None:
+            return False
+        changed = db.execute("""
+            UPDATE platform_message_queue
+            SET status = 'pending', retry_at = ?, last_error = ?,
+                lease_until = 0, locked_by = NULL, attempts = attempts + 1
+            WHERE platform_id = ? AND platform_queue_id = ?
+              AND status = 'processing' AND locked_by = ?
+        """, (float(retry_at), reason[:500], platform_id, queue_id, worker_id)).rowcount
+        return changed == 1
+
+
+def dead_letter_platform_item(
+    db: Any, platform_id: str, queue_id: str | int, worker_id: str, reason: str
+) -> dict[str, Any] | None:
+    """Move a worker-owned item to durable dead letters without retrying receipts."""
+    platform_id = _platform_id(platform_id)
+    queue_id = _platform_queue_id(queue_id)
+    if not isinstance(worker_id, str) or not worker_id or len(worker_id) > 256:
+        raise ValueError("worker_id must contain 1..256 characters")
+    if not isinstance(reason, str):
+        raise ValueError("reason must be a string")
+    with platform_transaction(db):
+        row = db.execute("""
+            SELECT * FROM platform_message_queue
+            WHERE platform_id = ? AND platform_queue_id = ?
+              AND status = 'processing' AND locked_by = ?
+        """ + (" FOR UPDATE" if getattr(db, "is_postgres", False) else ""),
+        (platform_id, queue_id, worker_id)).fetchone()
+        if row is None:
+            return None
+        dead_id = f"queue:{queue_id}"
+        db.execute("""
+            INSERT INTO platform_dead_letters(
+                platform_id, platform_dead_letter_id, original_platform_queue_id,
+                update_id, platform_chat_id, message_text, response_plan,
+                response_index, attempts, last_error, failed_at, status
+            ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open')
+            ON CONFLICT(platform_id, platform_dead_letter_id) DO NOTHING
+        """, (
+            platform_id, dead_id, queue_id, row["update_id"],
+            row["platform_chat_id"], row["message_text"], row["response_plan"],
+            row["response_index"], int(row["attempts"] or 0) + 1,
+            (reason or row["last_error"] or "retry limit reached")[:500], time.time(),
+        ))
+        db.execute("""
+            DELETE FROM platform_message_queue
+            WHERE platform_id = ? AND platform_queue_id = ?
+              AND status = 'processing' AND locked_by = ?
+        """, (platform_id, queue_id, worker_id))
+        result = dict(row)
+        result["platform_dead_letter_id"] = dead_id
+        return result
 
 
 def get_platform_history(

@@ -3757,14 +3757,17 @@ def make_platform_plan_builder(platform_id):
                 return get_live_weather("هواشناسی " + query)
             except (TransientAPIError, UserVisibleError):
                 return "سرویس هواشناسی فعلاً در دسترس نیست؛ پیش‌بینی حدسی ارائه نمی‌شود."
-        if stripped in {"📊 وضعیت پلتفرم", "❌ بستن پنل"}:
+        if stripped in {"📊 وضعیت پلتفرم", "❔ راهنمای مدیریت"}:
             with db_connect() as db:
                 storage = PlatformInboxStorage(db)
                 configured_admin = storage.get_admin_chat_id(context)
                 if configured_admin is None or str(chat_id) != str(configured_admin):
                     return "این کنترل فقط برای مدیر همین پلتفرم فعال است."
-                if stripped == "❌ بستن پنل":
-                    return "پنل مدیریت بسته شد."
+                if stripped == "❔ راهنمای مدیریت":
+                    return (
+                        "راهنمای مدیریت: این پنل فقط آمار صف، پیام‌های نیازمند بررسی "
+                        "و وضعیت ارسال را نشان می‌دهد؛ محتوای پیام کاربران قابل مشاهده نیست."
+                    )
                 pending = db.execute(
                     "SELECT COUNT(*) AS n FROM platform_message_queue WHERE platform_id=? AND status='pending'",
                     (platform_id,),

@@ -132,6 +132,11 @@ class PlatformRuntimeStorage(Protocol):
     ) -> None:
         ...
 
+    def is_feedback_pending(
+        self, context: PlatformRuntimeContext, chat_id: str
+    ) -> bool:
+        ...
+
     def get_admin_chat_id(
         self, context: PlatformRuntimeContext
     ) -> str | None:
@@ -270,6 +275,17 @@ class PlatformInboxStorage:
             raise ValueError("pending must be a boolean")
         set_platform_feedback_pending(
             self._db, context.platform_id, chat_id, pending
+        )
+
+    def is_feedback_pending(
+        self, context: PlatformRuntimeContext, chat_id: str
+    ) -> bool:
+        from platform_storage import is_platform_feedback_pending
+
+        if not isinstance(context, PlatformRuntimeContext):
+            raise TypeError("context must be a PlatformRuntimeContext")
+        return is_platform_feedback_pending(
+            self._db, context.platform_id, chat_id
         )
 
 

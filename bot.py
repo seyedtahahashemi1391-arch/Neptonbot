@@ -2702,7 +2702,7 @@ def _offline_fallback_answer(user_text):
     )
 
 
-def call_ai(chat_id, user_text, reply_context=None):
+def call_ai(chat_id, user_text, reply_context=None, history_override=None):
     if _is_chamran_40_line_essay_request(user_text):
         logger.info("Using reviewed deterministic 40-line essay for Shahid Chamran request")
         return _chamran_40_line_essay()
@@ -2740,7 +2740,11 @@ def call_ai(chat_id, user_text, reply_context=None):
     messages = [{"role": "system", "content": SYSTEM_PROMPT}]
 
     stage_started = time.perf_counter()
-    history = get_history(chat_id)
+    history = (
+        list(history_override)
+        if history_override is not None
+        else get_history(chat_id)
+    )
     logger.info("TIMING ai_history_ms=%.0f", (time.perf_counter() - stage_started) * 1000)
     messages.extend(history)
     if reply_context:
@@ -3597,6 +3601,50 @@ def build_response_plan(chat_id, text):
         "clear_history": False,
         "feedback_action": None,
     }
+
+
+def make_platform_plan_builder(platform_id):
+    """Build a platform-scoped planner using the existing Nepton AI services.
+
+    The caller owns the worker lifecycle. Each invocation reads only the
+    selected platform's admin and feedback state; conversation history is
+    supplied by PlatformWorker and never fetched from legacy Soroush tables.
+    """
+    from platform_core import NeptonPlatformCore
+    from runtime_storage import PlatformInboxStorage, PlatformRuntimeContext
+
+    context = PlatformRuntimeContext(platform_id)
+    core = NeptonPlatformCore(
+        ai_responder=lambda text, history, reply_context: call_ai(
+            "platform:" + platform_id,
+            text,
+            reply_context=reply_context,
+            history_override=history,
+        ),
+        is_creator_question=is_creator_question,
+        creator_answer=CREATOR_ANSWER,
+        fixed_answer=get_fixed_conversation_answer,
+        start_message=START_MESSAGE,
+        help_message=HELP_MESSAGE,
+        max_message_length=MAX_MESSAGE_LENGTH,
+        reply_context_prefix=REPLY_CONTEXT_PREFIX,
+    )
+
+    def build(item, history):
+        with db_connect() as db:
+            storage = PlatformInboxStorage(db)
+            admin_chat_id = storage.get_admin_chat_id(context)
+            feedback_pending = storage.is_feedback_pending(
+                context, str(item["platform_chat_id"])
+            )
+        return core.build(
+            item,
+            history,
+            admin_chat_id=admin_chat_id,
+            feedback_pending=feedback_pending,
+        )
+
+    return build
 
 
 def flatten_response_plan(responses, reply_markup=None):

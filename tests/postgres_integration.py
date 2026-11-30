@@ -389,6 +389,23 @@ class PostgreSQLIntegrationTests(unittest.TestCase):
 
 
 
+    def test_platform_admin_identity_isolated_on_postgres(self):
+        from runtime_storage import PlatformInboxStorage, PlatformRuntimeContext
+
+        platform_id = f"pgadmin{self.suffix[:8]}"
+        context = PlatformRuntimeContext(platform_id)
+        admin_chat = self._chat_id("platform-admin")
+        with bot.db_connect() as db:
+            storage = PlatformInboxStorage(db)
+            self.assertTrue(storage.set_admin_chat_id(context, admin_chat))
+            self.assertEqual(storage.get_admin_chat_id(context), admin_chat)
+            self.assertIsNone(
+                storage.get_admin_chat_id(PlatformRuntimeContext("soroush"))
+                if platform_id != "soroush" else None
+            )
+            self.assertTrue(storage.set_admin_chat_id(context, None))
+            self.assertIsNone(storage.get_admin_chat_id(context))
+
     def test_platform_worker_outbox_lifecycle_on_postgres(self):
         from platform_worker import PlatformWorker
         from runtime_storage import PlatformInboxStorage, PlatformRuntimeContext

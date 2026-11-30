@@ -20,6 +20,35 @@ class PlatformWorkerError(RuntimeError):
     """Raised when a platform worker cannot safely advance its queue item."""
 
 
+def validate_private_response_plan(
+    plan: Any,
+    originating_chat_id: str,
+    admin_chat_id: str | None,
+) -> bool:
+    """Allow replies only to the source private chat or this platform's admin.
+
+    The admin identity is loaded from platform-scoped storage, so a feedback
+    notification can reach the correct provider admin without permitting
+    arbitrary cross-chat delivery.
+    """
+    if isinstance(plan, (str, bytes)) or not isinstance(plan, (list, tuple)):
+        return False
+    allowed_recipients = {str(originating_chat_id)}
+    if admin_chat_id is not None and str(admin_chat_id):
+        allowed_recipients.add(str(admin_chat_id))
+    for part in plan:
+        if not isinstance(part, Mapping):
+            return False
+        recipient = part.get("chat_id")
+        if isinstance(recipient, bool) or not isinstance(recipient, (str, int)):
+            return False
+        if not str(recipient) or str(recipient) not in allowed_recipients:
+            return False
+        if not isinstance(part.get("text"), str) or not part.get("text"):
+            return False
+    return True
+
+
 class PlatformWorker:
     def __init__(
         self,
@@ -76,18 +105,11 @@ class PlatformWorker:
                 )
                 return "retry"
             plan = result.get("response_plan") if isinstance(result, Mapping) else None
+            admin_chat_id = self.storage.get_admin_chat_id(self.context)
             invalid_plan = (
                 not isinstance(result, Mapping)
-                or isinstance(plan, (str, bytes))
-                or not isinstance(plan, (list, tuple))
+                or not validate_private_response_plan(plan, chat_id, admin_chat_id)
             )
-            if not invalid_plan:
-                invalid_plan = any(
-                    not isinstance(part, Mapping)
-                    or isinstance(part.get("chat_id"), bool)
-                    or str(part.get("chat_id")) != chat_id
-                    for part in plan
-                )
             if invalid_plan:
                 self.storage.move_to_dead_letter(
                     self.context, queue_id, self.worker_id,
@@ -121,11 +143,9 @@ class PlatformWorker:
                     "stored response plan is not a list",
                 )
                 return "blocked"
-            if any(
-                not isinstance(part, Mapping)
-                or isinstance(part.get("chat_id"), bool)
-                or str(part.get("chat_id")) != chat_id
-                for part in response_plan
+            admin_chat_id = self.storage.get_admin_chat_id(self.context)
+            if not validate_private_response_plan(
+                response_plan, chat_id, admin_chat_id
             ):
                 self.storage.move_to_dead_letter(
                     self.context, queue_id, self.worker_id,

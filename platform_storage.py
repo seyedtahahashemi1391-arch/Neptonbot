@@ -103,8 +103,7 @@ def initialize_platform_storage(db: Any) -> None:
         SELECT 'soroush', value
         FROM bot_state
         WHERE key = 'admin_chat_id' AND value IS NOT NULL AND value <> ''
-        ON CONFLICT(platform_id) DO UPDATE SET
-            platform_chat_id = excluded.platform_chat_id
+        ON CONFLICT(platform_id) DO NOTHING
     """)
 
     # Preserve the Soroush cursor exactly as text: other providers may use

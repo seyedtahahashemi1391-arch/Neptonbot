@@ -17,7 +17,8 @@ legacy runtime path; no Soroush cutover is performed by this branch.
 
 The feature branch includes a `PlatformPoller`, outbox-aware
 `PlatformWorker`, exclusive per-platform runtime leases, a supervised
-`PlatformRuntimeManager`, and a provider-neutral `NeptonPlatformCore`.
+`PlatformRuntimeManager`, a provider-neutral `NeptonPlatformCore`, and an
+isolated Rubika Bot API v3 HTTP transport.
 The core consumes only the history passed by the platform worker and obtains
 admin/feedback state using the same platform ID. The bot bridge reuses the
 existing Nepton AI, fixed answers, creator answer, and supported command
@@ -30,8 +31,10 @@ The explicit transport factory reads only these environment variables:
 
 - Telegram token: `TELEGRAM_BOT_TOKEN`
 - Bale token: `BALE_BOT_TOKEN`
+- Rubika Bot API v3 token: `RUBIKA_BOT_TOKEN`
 - Telegram private admin chat ID: `TELEGRAM_ADMIN_CHAT_ID`
 - Bale private admin chat ID: `BALE_ADMIN_CHAT_ID`
+- Rubika private admin chat ID (must begin with `b0`): `RUBIKA_ADMIN_CHAT_ID`
 - Activation switch: `NEPTON_MULTI_PLATFORM_ENABLED=1`
 
 Leave the activation switch unset (or set to `0`) to keep production
@@ -75,6 +78,10 @@ feedback/cancel, creator/fixed answers, AI replies with platform-scoped history,
 and live search/weather/market commands. The weather interaction is currently
 single-command (`/weather CITY`) rather than the old multi-turn city prompt.
 
-Rubika uses a different API contract and requires its own authenticated
-transport and provider-specific tests. It must not be enabled by reusing the
-Telegram/Bale transport.
+Rubika uses its own authenticated Bot API v3 transport and adapter. The
+adapter accepts only private `b0` chat identifiers, maps `StartedBot` to
+`/start`, and translates shared reply keyboards to native chat keypads.
+The endpoint and response contract are based on the published Bot API v3
+conventions; because the official reference was not independently reachable
+during implementation, a real-token smoke test is still mandatory before
+activation. Rubika must never reuse the Telegram/Bale transport.

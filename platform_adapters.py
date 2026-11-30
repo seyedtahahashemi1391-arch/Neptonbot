@@ -111,15 +111,23 @@ class SoroushPlusAdapter:
 
     @classmethod
     def normalize_update(cls, update: Mapping[str, Any]) -> NormalizedMessage | None:
+        if update.get("channel_post") is not None:
+            return None
         message: Any = (
             update.get("message")
             or update.get("edited_message")
             or update.get("new_message")
-            or update.get("channel_post")
             or update
         )
         if not isinstance(message, dict):
             return None
+        chat_meta = message.get("chat")
+        if isinstance(chat_meta, Mapping):
+            chat_type = chat_meta.get("type") or message.get("chat_type")
+            if isinstance(chat_type, str) and chat_type.strip().lower() in {
+                "group", "supergroup", "channel", "public", "chat_group"
+            }:
+                return None
 
         text = message.get("text")
         if text is None:

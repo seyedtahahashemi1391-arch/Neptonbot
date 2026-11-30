@@ -98,9 +98,9 @@ class TelegramCompatibleAdapterTests(unittest.TestCase):
         adapter, transport = self.make_adapter(TelegramAdapter, [{
             "ok": True,
             "result": [
-                {"update_id": 70, "message": {"chat": {"id": 123}, "text": "hello"}},
+                {"update_id": 70, "message": {"chat": {"id": 123, "type": "private"}, "text": "hello"}},
                 {"update_id": 71, "callback_query": {"id": "cb-1"}},
-                {"update_id": 72, "edited_message": {"chat": {"id": 123}, "text": "edited"}},
+                {"update_id": 72, "edited_message": {"chat": {"id": 123, "type": "private"}, "text": "edited"}},
             ],
         }])
         batch = adapter.fetch_updates(69)
@@ -114,7 +114,7 @@ class TelegramCompatibleAdapterTests(unittest.TestCase):
     def test_bale_uses_compatible_methods_and_its_own_platform_identity(self):
         adapter, transport = self.make_adapter(BaleAdapter, [
             {"ok": True, "result": [
-                {"update_id": 8, "message": {"chat": {"id": "b-1"}, "text": "سلام"}}
+                {"update_id": 8, "message": {"chat": {"id": "b-1", "type": "private"}, "text": "سلام"}}
             ]},
             {"ok": True, "result": {"message_id": 99}},
             {"ok": True, "result": True},
@@ -133,6 +133,22 @@ class TelegramCompatibleAdapterTests(unittest.TestCase):
         self.assertEqual(transport.calls[2], ("setMyCommands", {
             "commands": [{"command": "start", "description": "شروع"}]
         }))
+
+    def test_telegram_and_bale_ignore_non_private_and_unclassified_chats(self):
+        for adapter_type in (TelegramAdapter, BaleAdapter):
+            adapter, _ = self.make_adapter(adapter_type, [{
+                "ok": True,
+                "result": [
+                    {"update_id": 1, "message": {"chat": {"id": "group-1", "type": "group"}, "text": "ignore"}},
+                    {"update_id": 2, "message": {"chat": {"id": "channel-1", "type": "channel"}, "text": "ignore"}},
+                    {"update_id": 3, "message": {"chat": {"id": "unknown"}, "text": "ignore"}},
+                    {"update_id": 4, "message": {"chat": {"id": "private-1", "type": "private"}, "text": "keep"}},
+                ],
+            }])
+            batch = adapter.fetch_updates()
+            self.assertEqual([message.text for message in batch.messages], ["keep"])
+            self.assertEqual([message.chat_id for message in batch.messages], ["private-1"])
+            self.assertEqual(batch.next_offset, 5)
 
     def test_adapter_rejects_bad_offsets_and_unconfirmed_results(self):
         adapter, _ = self.make_adapter(TelegramAdapter, [

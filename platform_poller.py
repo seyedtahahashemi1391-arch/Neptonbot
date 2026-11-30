@@ -1,8 +1,7 @@
-"""Opt-in platform-scoped polling primitive.
+"""Platform-scoped polling primitive owned by PlatformRuntimeManager.
 
-This module is intentionally not imported by bot.py and starts no threads.
-It provides a single polling transaction that can be used after a platform's
-worker and delivery lifecycle have been integrated and reviewed.
+Importing this module starts no threads. A poller instance performs one
+lease-protected fetch-and-persist cycle when explicitly called by its owner.
 """
 from __future__ import annotations
 

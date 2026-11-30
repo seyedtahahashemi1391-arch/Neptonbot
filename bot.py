@@ -3118,15 +3118,26 @@ def _reply_context_text(message):
 def extract_message(update):
     if not isinstance(update, dict):
         return None
+    # Channel posts are never private conversations. Explicitly identified
+    # group/channel chats are rejected; unknown legacy Soroush envelopes remain
+    # compatible until the provider's private-chat metadata is fully verified.
+    if update.get("channel_post") is not None:
+        return None
     message = (
         update.get("message")
         or update.get("edited_message")
         or update.get("new_message")
-        or update.get("channel_post")
         or update
     )
     if not isinstance(message, dict):
         return None
+    chat_meta = message.get("chat")
+    if isinstance(chat_meta, dict):
+        chat_type = chat_meta.get("type") or message.get("chat_type")
+        if isinstance(chat_type, str) and chat_type.strip().lower() in {
+            "group", "supergroup", "channel", "public", "chat_group"
+        }:
+            return None
 
     message_text = message.get("text")
     if message_text is None:

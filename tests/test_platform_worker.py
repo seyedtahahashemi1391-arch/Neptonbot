@@ -1,6 +1,6 @@
 import unittest
 
-from platform_worker import validate_private_response_plan
+from platform_worker import is_allowed_private_recipient, validate_private_response_plan
 
 
 class PrivateResponsePlanValidationTests(unittest.TestCase):
@@ -20,6 +20,12 @@ class PrivateResponsePlanValidationTests(unittest.TestCase):
             "user-1",
             "admin-1",
         ))
+
+    def test_outbox_allows_only_originating_chat_or_scoped_admin(self):
+        self.assertTrue(is_allowed_private_recipient("admin-1", "user-1", "admin-1"))
+        self.assertTrue(is_allowed_private_recipient("user-1", "user-1", "admin-1"))
+        self.assertFalse(is_allowed_private_recipient("admin-telegram", "user-1", "admin-bale"))
+        self.assertFalse(is_allowed_private_recipient(True, "user-1", "admin-1"))
 
     def test_rejects_other_private_chat(self):
         self.assertFalse(validate_private_response_plan(

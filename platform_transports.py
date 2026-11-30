@@ -1,0 +1,106 @@
+"""Credential-gated HTTP transports for Telegram and Bale.
+
+No request is made during import or construction. Callers must explicitly ask
+for a configured transport; credentials are read from environment variables
+and are never included in errors or logs.
+"""
+from __future__ import annotations
+
+import os
+from typing import Any, Mapping
+from urllib.parse import quote
+
+import requests
+
+from platform_adapters import AdapterError
+
+
+_PROVIDER_CONFIG = {
+    "telegram": ("TELEGRAM_BOT_TOKEN", "https://api.telegram.org"),
+    "bale": ("BALE_BOT_TOKEN", "https://tapi.bale.ai"),
+}
+
+
+class BotAPIHTTPTransport:
+    """Small POST-JSON transport compatible with Telegram/Bale Bot APIs."""
+
+    def __init__(
+        self,
+        platform_id: str,
+        token: str,
+        base_url: str,
+        *,
+        session: Any = None,
+        timeout: float = 20.0,
+    ) -> None:
+        if platform_id not in _PROVIDER_CONFIG:
+            raise ValueError("Unsupported Bot API platform")
+        if not isinstance(token, str) or not token.strip():
+            raise ValueError("A non-empty bot token is required")
+        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 1 <= timeout <= 60:
+            raise ValueError("timeout must be between 1 and 60 seconds")
+        self.platform_id = platform_id
+        self._token = token.strip()
+        self._base_url = base_url.rstrip("/")
+        self._session = session if session is not None else requests.Session()
+        self._timeout = float(timeout)
+
+    def __call__(self, method: str, payload: Mapping[str, Any]) -> Any:
+        if not isinstance(method, str) or not method or "/" in method:
+            raise ValueError("method must be a non-empty API method name")
+        if not isinstance(payload, Mapping):
+            raise TypeError("payload must be a mapping")
+        # Tokens are path credentials. quote() prevents malformed URL paths;
+        # the token is deliberately never copied into exception text.
+        token = quote(self._token, safe=":")
+        url = f"{self._base_url}/bot{token}/{method}"
+        try:
+            response = self._session.post(
+                url,
+                json=dict(payload),
+                timeout=self._timeout,
+            )
+        except requests.RequestException as exc:
+            raise AdapterError(
+                f"{self.platform_id} transport request failed ({type(exc).__name__})"
+            ) from exc
+        try:
+            data = response.json()
+        except (ValueError, TypeError) as exc:
+            raise AdapterError(
+                f"{self.platform_id} returned a non-JSON response"
+            ) from exc
+        if not isinstance(data, Mapping):
+            raise AdapterError(f"{self.platform_id} returned a non-object response")
+        # Bot API errors (including rate limits) remain structured responses;
+        # the platform adapter decides whether the operation was successful.
+        return dict(data)
+
+
+def create_bot_api_transport(
+    platform_id: str,
+    *,
+    environ: Mapping[str, str] | None = None,
+    session: Any = None,
+    timeout: float = 20.0,
+) -> BotAPIHTTPTransport:
+    """Create an explicitly requested transport using its dedicated secret."""
+    if platform_id not in _PROVIDER_CONFIG:
+        raise ValueError("Only Telegram and Bale Bot API transports are supported")
+    source = os.environ if environ is None else environ
+    token_name, base_url = _PROVIDER_CONFIG[platform_id]
+    token = source.get(token_name, "")
+    if not isinstance(token, str) or not token.strip():
+        raise AdapterError(f"Missing required environment variable: {token_name}")
+    return BotAPIHTTPTransport(
+        platform_id,
+        token,
+        base_url,
+        session=session,
+        timeout=timeout,
+    )
+
+
+def bot_api_success(response: Any) -> bool:
+    """Telegram/Bale success predicate; malformed responses fail closed."""
+    return isinstance(response, Mapping) and response.get("ok") is True

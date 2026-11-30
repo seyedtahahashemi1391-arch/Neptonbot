@@ -119,6 +119,43 @@ class PlatformPollerTests(unittest.TestCase):
             WHERE platform_id='telegram'
         """).fetchone()["n"], 0)
 
+    def test_platform_worker_delivers_feedback_to_only_its_scoped_admin(self):
+        class DeliveryAdapter:
+            platform_id = "telegram"
+            def __init__(self):
+                self.sent = []
+            def send_message(self, chat_id, text, reply_markup=None):
+                self.sent.append((chat_id, text))
+                return True
+
+        self._enqueue_platform_message()
+        storage = PlatformInboxStorage(self.db)
+        context = PlatformRuntimeContext("telegram")
+        storage.set_admin_chat_id(context, "telegram-admin")
+        adapter = DeliveryAdapter()
+        worker = PlatformWorker(
+            context=context,
+            adapter=adapter,
+            storage=storage,
+            worker_id="worker-admin-feedback",
+            plan_builder=lambda item, history: {
+                "response_plan": [
+                    {"chat_id": "telegram-admin", "text": "feedback from private-chat"},
+                    {"chat_id": item["platform_chat_id"], "text": "feedback received"},
+                ],
+                "feedback_action": "clear",
+            },
+        )
+        self.assertEqual(worker.process_once(), "sent")
+        self.assertEqual(adapter.sent, [
+            ("telegram-admin", "feedback from private-chat"),
+            ("private-chat", "feedback received"),
+        ])
+        self.assertEqual(self.db.execute("""
+            SELECT COUNT(*) AS n FROM platform_delivery_outbox
+            WHERE platform_id='telegram' AND status='sent'
+        """).fetchone()["n"], 2)
+
     def test_platform_worker_quarantines_ambiguous_provider_exception(self):
         class FailingAdapter:
             platform_id = "telegram"

@@ -330,8 +330,8 @@ class RubikaAdapter:
         return UpdateBatch(messages=normalized, next_offset=next_offset)
 
     def send_message(self, chat_id: str, text: str, reply_markup: Any = None) -> bool:
-        if not isinstance(chat_id, str) or not chat_id:
-            raise ValueError("chat_id must be a non-empty string")
+        if not isinstance(chat_id, str) or not chat_id.startswith("b0"):
+            raise ValueError("Rubika delivery is restricted to private b0 chat identifiers")
         if not isinstance(text, str) or not text:
             raise ValueError("Refusing to send an empty message")
         payload: dict[str, Any] = {"chat_id": chat_id, "text": text}

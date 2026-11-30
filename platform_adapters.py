@@ -122,11 +122,14 @@ class SoroushPlusAdapter:
         if not isinstance(message, dict):
             return None
         chat_meta = message.get("chat")
-        if isinstance(chat_meta, Mapping):
-            chat_type = chat_meta.get("type") or message.get("chat_type")
-            if isinstance(chat_type, str) and chat_type.strip().lower() in {
-                "group", "supergroup", "channel", "public", "chat_group"
-            }:
+        chat_type = (
+            chat_meta.get("type")
+            if isinstance(chat_meta, Mapping)
+            else None
+        )
+        if not isinstance(chat_type, str) or chat_type.strip().lower() != "private":
+            fallback_type = message.get("chat_type")
+            if not isinstance(fallback_type, str) or fallback_type.strip().lower() != "private":
                 return None
 
         text = message.get("text")

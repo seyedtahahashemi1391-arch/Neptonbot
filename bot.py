@@ -15,7 +15,7 @@ import requests
 from requests.adapters import HTTPAdapter
 from flask import Flask, jsonify
 import sentry_sdk
-from platform_adapters import SoroushPlusAdapter
+from platform_registry import build_default_registry
 from platform_storage import mirror_soroush_inbox_batch_in_transaction
 from sentry_sdk import metrics as sentry_metrics
 from sentry_sdk.integrations.logging import LoggingIntegration
@@ -2970,15 +2970,17 @@ def api_result_is_success(result):
 
 _soroush_adapter = None
 _soroush_adapter_lock = threading.Lock()
+_platform_adapter_registry = build_default_registry()
 
 
 def get_soroush_adapter():
-    """Return the shared Soroush adapter without changing transport semantics."""
+    """Return the shared Soroush adapter through the central registry."""
     global _soroush_adapter
     if _soroush_adapter is None:
         with _soroush_adapter_lock:
             if _soroush_adapter is None:
-                _soroush_adapter = SoroushPlusAdapter(
+                _soroush_adapter = _platform_adapter_registry.create(
+                    "soroush",
                     request=soroush_request,
                     is_success=api_result_is_success,
                 )

@@ -3701,6 +3701,37 @@ def make_platform_plan_builder(platform_id):
     from runtime_storage import PlatformInboxStorage, PlatformRuntimeContext
 
     context = PlatformRuntimeContext(platform_id)
+
+    def platform_command_handler(text, chat_id):
+        stripped = text.strip()
+        command = stripped.split(maxsplit=1)[0].split("@", 1)[0].lower()
+        normalized = normalize_text(stripped)
+        if command == "/market" or normalized == normalize_text("💰 قیمت بازار"):
+            try:
+                return get_live_market_prices()
+            except (TransientAPIError, UserVisibleError):
+                return "منبع قیمت بازار فعلاً در دسترس نیست؛ قیمت قدیمی یا حدسی نمایش داده نمی‌شود."
+            except Exception:
+                logger.warning("Platform market command failed platform=%s", platform_id, exc_info=True)
+                return "منبع قیمت بازار فعلاً در دسترس نیست؛ عددی حدس نمی‌زنم."
+        if command == "/search":
+            query = stripped.partition(" ")[2].strip()
+            if not query:
+                return "عبارت جست‌وجو را بعد از دستور بنویس؛ مثال: /search آخرین اخبار فناوری"
+            try:
+                return get_live_web_results(query)
+            except (TransientAPIError, UserVisibleError):
+                return "جست‌وجوی وب فعلاً در دسترس نیست."
+        if command == "/weather" or stripped == "🌦 هواشناسی":
+            query = stripped.partition(" ")[2].strip() if command == "/weather" else ""
+            if not query:
+                return "برای دریافت هواشناسی، نام شهر را بعد از دستور بنویس؛ مثال: /weather تهران"
+            try:
+                return get_live_weather("هواشناسی " + query)
+            except (TransientAPIError, UserVisibleError):
+                return "سرویس هواشناسی فعلاً در دسترس نیست؛ پیش‌بینی حدسی ارائه نمی‌شود."
+        return None
+
     core = NeptonPlatformCore(
         ai_responder=lambda text, history, reply_context: call_ai(
             "platform:" + platform_id,
@@ -3711,6 +3742,7 @@ def make_platform_plan_builder(platform_id):
         is_creator_question=is_creator_question,
         creator_answer=CREATOR_ANSWER,
         fixed_answer=get_fixed_conversation_answer,
+        command_handler=platform_command_handler,
         start_message=START_MESSAGE,
         help_message=HELP_MESSAGE,
         max_message_length=MAX_MESSAGE_LENGTH,

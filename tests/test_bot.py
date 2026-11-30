@@ -162,6 +162,23 @@ class ParsingTests(unittest.TestCase):
         self.assertEqual(bot.extract_message(update), ("123", "سلام"))
         self.assertEqual(bot.get_update_id(update), 12)
 
+    def test_non_private_and_unclassified_messages_are_rejected(self):
+        updates = [
+            {"message": {"chat": {"id": "g1", "type": "group"}, "text": "group"}},
+            {"message": {"chat": {"id": "s1", "type": "supergroup"}, "text": "supergroup"}},
+            {"message": {"chat": {"id": "c1", "type": "channel"}, "text": "channel"}},
+            {"message": {"chat": {"id": "u1"}, "text": "unknown"}},
+            {"message": {"chat_id": "u2", "text": "missing chat type"}},
+            {"channel_post": {"chat": {"id": "c2", "type": "channel"}, "text": "post"}},
+        ]
+        for update in updates:
+            with self.subTest(update=update):
+                self.assertIsNone(bot.extract_message(update))
+
+    def test_private_chat_type_fallback_is_supported(self):
+        update = {"message": {"chat_id": "private-2", "chat_type": "private", "text": "سلام"}}
+        self.assertEqual(bot.extract_message(update), ("private-2", "سلام"))
+
     def test_admin_environment_id_takes_precedence_over_persisted_id(self):
         with patch.object(bot, "ADMIN_CHAT_ID", "env-admin"), patch.object(
             bot, "db_get_admin_chat_id", return_value="stored-admin"

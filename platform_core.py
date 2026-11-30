@@ -115,7 +115,7 @@ class NeptonPlatformCore:
                 markup = {
                     "keyboard": [
                         [{"text": "📊 وضعیت پلتفرم"}],
-                        [{"text": "❌ بستن پنل"}],
+                        [{"text": "❔ راهنمای مدیریت"}],
                     ],
                     "resize_keyboard": True,
                     "one_time_keyboard": False,

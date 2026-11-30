@@ -20,6 +20,8 @@ _PROVIDER_CONFIG = {
     "bale": ("BALE_BOT_TOKEN", "https://tapi.bale.ai"),
 }
 
+RUBIKA_API_BASE_URL = "https://botapi.rubika.ir/v3"
+
 
 class BotAPIHTTPTransport:
     """Small POST-JSON transport compatible with Telegram/Bale Bot APIs."""
@@ -131,4 +133,91 @@ def create_registered_bot_api_adapter(
         request=transport,
         is_success=bot_api_success,
         timeout=25,
+    )
+
+
+class RubikaHTTPTransport:
+    """Authenticated Rubika Bot API v3 JSON transport.
+
+    The token is part of the provider-defined URL path and is never included
+    in raised exception messages or logs. No request occurs at construction.
+    """
+
+    def __init__(
+        self,
+        token: str,
+        *,
+        session: Any = None,
+        timeout: float = 25.0,
+        base_url: str = RUBIKA_API_BASE_URL,
+    ) -> None:
+        if not isinstance(token, str) or not token.strip():
+            raise ValueError("A non-empty Rubika bot token is required")
+        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 1 <= timeout <= 60:
+            raise ValueError("timeout must be between 1 and 60 seconds")
+        if not isinstance(base_url, str) or not base_url.startswith("https://"):
+            raise ValueError("Rubika API base URL must use HTTPS")
+        self._token = token.strip()
+        self._base_url = base_url.rstrip("/")
+        self._session = session if session is not None else requests.Session()
+        self._timeout = float(timeout)
+
+    def __call__(self, method: str, payload: Mapping[str, Any]) -> Any:
+        if not isinstance(method, str) or not method or "/" in method:
+            raise ValueError("method must be a non-empty API method name")
+        if not isinstance(payload, Mapping):
+            raise TypeError("payload must be a mapping")
+        url = f"{self._base_url}/{quote(self._token, safe='')}/{quote(method, safe='')}"
+        try:
+            response = self._session.post(
+                url, json=dict(payload), timeout=self._timeout
+            )
+        except requests.RequestException as exc:
+            raise AdapterError(
+                f"rubika transport request failed ({type(exc).__name__})"
+            ) from exc
+        try:
+            data = response.json()
+        except (ValueError, TypeError) as exc:
+            raise AdapterError("rubika returned a non-JSON response") from exc
+        if not isinstance(data, Mapping):
+            raise AdapterError("rubika returned a non-object response")
+        return dict(data)
+
+
+def rubika_api_success(response: Any) -> bool:
+    """Rubika Bot API v3 success predicate."""
+    return isinstance(response, Mapping) and response.get("status") == "OK"
+
+
+def create_rubika_transport(
+    *,
+    environ: Mapping[str, str] | None = None,
+    session: Any = None,
+    timeout: float = 25.0,
+) -> RubikaHTTPTransport:
+    source = os.environ if environ is None else environ
+    token = source.get("RUBIKA_BOT_TOKEN", "")
+    if not isinstance(token, str) or not token.strip():
+        raise AdapterError("Missing required environment variable: RUBIKA_BOT_TOKEN")
+    return RubikaHTTPTransport(token, session=session, timeout=timeout)
+
+
+def create_registered_rubika_adapter(
+    registry: Any,
+    *,
+    environ: Mapping[str, str] | None = None,
+    session: Any = None,
+    timeout: float = 25.0,
+):
+    """Construct Rubika's independent v3 adapter; never starts polling."""
+    from platform_adapters import RubikaAdapter
+
+    transport = create_rubika_transport(
+        environ=environ, session=session, timeout=timeout
+    )
+    return registry.create(
+        "rubika",
+        request=transport,
+        is_success=rubika_api_success,
     )

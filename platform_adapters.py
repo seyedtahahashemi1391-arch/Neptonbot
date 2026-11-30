@@ -350,7 +350,12 @@ class _TelegramCompatibleAdapter:
         if not isinstance(message, Mapping):
             return None
         chat = message.get("chat")
-        chat_id = chat.get("id") if isinstance(chat, Mapping) else None
+        # Nepton is private-chat-only. Require an explicit provider chat type;
+        # unknown/missing types fail closed rather than accidentally accepting
+        # group, channel, or otherwise unclassified updates.
+        if not isinstance(chat, Mapping) or chat.get("type") != "private":
+            return None
+        chat_id = chat.get("id")
         text = message.get("text")
         if not isinstance(text, str) or not isinstance(chat_id, (str, int)) or not str(chat_id):
             return None

@@ -4,6 +4,8 @@ from contextlib import contextmanager
 
 from platform_adapters import NormalizedMessage, UpdateBatch
 from platform_poller import PlatformPoller, PlatformPollingError
+from platform_worker import PlatformWorker
+from runtime_storage import PlatformInboxStorage, PlatformRuntimeContext
 from platform_storage import (
     acquire_platform_runtime_lease,
     get_platform_cursor,
@@ -71,6 +73,97 @@ class PlatformPollerTests(unittest.TestCase):
     @contextmanager
     def db_factory(self):
         yield self.db
+
+    def _enqueue_platform_message(self, platform_id="telegram", queue_id="10"):
+        self.db.execute("""
+            INSERT INTO platform_message_queue(
+                platform_id, platform_queue_id, update_id, platform_chat_id,
+                message_text, queued_at, status, retry_at
+            ) VALUES(?, ?, ?, ?, ?, ?, 'pending', 0)
+        """, (platform_id, queue_id, queue_id, "private-chat", "hello", 1.0))
+        self.db.commit()
+
+    def test_platform_worker_delivers_outbox_and_commits_history(self):
+        class DeliveryAdapter:
+            platform_id = "telegram"
+            def __init__(self):
+                self.sent = []
+            def send_message(self, chat_id, text, reply_markup=None):
+                self.sent.append((chat_id, text, reply_markup))
+                return True
+
+        self._enqueue_platform_message()
+        adapter = DeliveryAdapter()
+        worker = PlatformWorker(
+            context=PlatformRuntimeContext("telegram"),
+            adapter=adapter,
+            storage=PlatformInboxStorage(self.db),
+            worker_id="worker-1",
+            plan_builder=lambda item, history: {
+                "response_plan": [{"chat_id": item["platform_chat_id"], "text": "hello back"}],
+                "history_user": item["message_text"],
+                "history_assistant": "hello back",
+            },
+            clock=lambda: 100.0,
+        )
+        self.assertEqual(worker.process_once(), "sent")
+        self.assertEqual(adapter.sent, [("private-chat", "hello back", None)])
+        history = self.db.execute("""
+            SELECT role, content FROM platform_conversation_history
+            WHERE platform_id='telegram' AND platform_chat_id='private-chat'
+            ORDER BY created_at, entry_id
+        """).fetchall()
+        self.assertEqual([(row["role"], row["content"]) for row in history],
+                         [("user", "hello"), ("assistant", "hello back")])
+        self.assertEqual(self.db.execute("""
+            SELECT COUNT(*) AS n FROM platform_message_queue
+            WHERE platform_id='telegram'
+        """).fetchone()["n"], 0)
+
+    def test_platform_worker_quarantines_ambiguous_provider_exception(self):
+        class FailingAdapter:
+            platform_id = "telegram"
+            def send_message(self, chat_id, text, reply_markup=None):
+                raise TimeoutError("network timeout")
+
+        self._enqueue_platform_message()
+        worker = PlatformWorker(
+            context=PlatformRuntimeContext("telegram"),
+            adapter=FailingAdapter(),
+            storage=PlatformInboxStorage(self.db),
+            worker_id="worker-2",
+            plan_builder=lambda item, history: {
+                "response_plan": [{"chat_id": item["platform_chat_id"], "text": "reply"}]
+            },
+            clock=lambda: 200.0,
+        )
+        self.assertEqual(worker.process_once(), "uncertain")
+        receipt = self.db.execute("""
+            SELECT status FROM platform_delivery_outbox
+            WHERE platform_id='telegram' AND platform_queue_id='10'
+        """).fetchone()
+        self.assertEqual(receipt["status"], "uncertain")
+        dead = self.db.execute("""
+            SELECT status FROM platform_dead_letters
+            WHERE platform_id='telegram' AND original_platform_queue_id='10'
+        """).fetchone()
+        self.assertEqual(dead["status"], "open")
+        self.assertEqual(self.db.execute("""
+            SELECT COUNT(*) AS n FROM platform_message_queue
+            WHERE platform_id='telegram'
+        """).fetchone()["n"], 0)
+
+    def test_platform_worker_rejects_adapter_from_another_platform(self):
+        class WrongAdapter:
+            platform_id = "bale"
+        with self.assertRaisesRegex(ValueError, "does not match"):
+            PlatformWorker(
+                context=PlatformRuntimeContext("telegram"),
+                adapter=WrongAdapter(),
+                storage=PlatformInboxStorage(self.db),
+                worker_id="worker-3",
+                plan_builder=lambda item, history: {},
+            )
 
     def test_poll_once_persists_platform_scoped_inbox_and_cursor(self):
         adapter = FakeAdapter(UpdateBatch(

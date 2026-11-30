@@ -60,6 +60,12 @@ class _MinimalStorage:
     def set_feedback_pending(self, context, chat_id, pending):
         return None
 
+    def get_admin_chat_id(self, context):
+        return None
+
+    def set_admin_chat_id(self, context, chat_id):
+        return True
+
 
 class RuntimeStorageContractTests(unittest.TestCase):
     def setUp(self):
@@ -295,6 +301,13 @@ class PlatformInboxAdapterTests(unittest.TestCase):
         self.assertFalse(is_platform_feedback_pending(self.db, "soroush", "chat-1"))
         self.storage.set_feedback_pending(self.context, "chat-1", False)
         self.assertFalse(is_platform_feedback_pending(self.db, "rubika", "chat-1"))
+
+    def test_platform_admin_identity_is_scoped_and_validated(self):
+        self.assertTrue(self.storage.set_admin_chat_id(self.context, "admin-rubika"))
+        self.assertEqual(self.storage.get_admin_chat_id(self.context), "admin-rubika")
+        self.assertIsNone(self.storage.get_admin_chat_id(PlatformRuntimeContext("soroush")))
+        self.assertTrue(self.storage.set_admin_chat_id(self.context, None))
+        self.assertIsNone(self.storage.get_admin_chat_id(self.context))
 
     def test_platform_history_rejects_invalid_limit(self):
         for limit in (0, -1, True, 1.5):

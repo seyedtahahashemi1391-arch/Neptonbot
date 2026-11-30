@@ -151,6 +151,33 @@ class PlatformPollerTests(unittest.TestCase):
             WHERE platform_id='telegram'
         """).fetchone()["n"], 0)
 
+    def test_platform_worker_quarantines_plan_targeting_another_chat(self):
+        class DeliveryAdapter:
+            platform_id = "telegram"
+            def send_message(self, chat_id, text, reply_markup=None):
+                raise AssertionError("cross-chat delivery must never be attempted")
+
+        self._enqueue_platform_message()
+        worker = PlatformWorker(
+            context=PlatformRuntimeContext("telegram"),
+            adapter=DeliveryAdapter(),
+            storage=PlatformInboxStorage(self.db),
+            worker_id="worker-private-only",
+            plan_builder=lambda item, history: {
+                "response_plan": [{"chat_id": "some-other-chat", "text": "not allowed"}]
+            },
+        )
+        self.assertEqual(worker.process_once(), "blocked")
+        self.assertEqual(self.db.execute("""
+            SELECT COUNT(*) AS n FROM platform_delivery_outbox
+            WHERE platform_id='telegram'
+        """).fetchone()["n"], 0)
+        dead = self.db.execute("""
+            SELECT last_error FROM platform_dead_letters
+            WHERE platform_id='telegram'
+        """).fetchone()
+        self.assertIn("originating private chat", dead["last_error"])
+
     def test_platform_worker_rejects_adapter_from_another_platform(self):
         class WrongAdapter:
             platform_id = "bale"

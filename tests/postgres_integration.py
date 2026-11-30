@@ -29,6 +29,29 @@ class PostgreSQLIntegrationTests(unittest.TestCase):
         bot.init_database()  # migrations must be safe to repeat
         cls.suffix = uuid.uuid4().hex[:12]
 
+    def setUp(self):
+        # The CI database is shared by methods in this test class. Clear
+        # message-related legacy and shadow fixtures before every test so
+        # platform-only adapter fixtures cannot leak into live-path recovery.
+        with bot.db_connect() as db:
+            for table in (
+                "message_queue",
+                "delivery_outbox",
+                "processed_updates",
+                "dead_letters",
+                "conversation_history",
+                "feedback_pending",
+                "platform_message_queue",
+                "platform_delivery_outbox",
+                "platform_processed_updates",
+                "platform_dead_letters",
+                "platform_conversation_history",
+                "platform_feedback_pending",
+                "platform_polling_state",
+                "bot_state",
+            ):
+                db.execute(f"DELETE FROM {table}")
+
     def _chat_id(self, label):
         return f"pg-ci-{self.suffix}-{label}"
 
@@ -228,6 +251,34 @@ class PostgreSQLIntegrationTests(unittest.TestCase):
         self.assertEqual(bot.db_get_delivery_state(item["id"], 2)["status"], "pending")
 
         with bot.db_connect() as db:
+            shadow_queue = db.execute("""
+                SELECT status, response_index, locked_by, lease_until
+                FROM platform_message_queue
+                WHERE platform_id='soroush' AND platform_queue_id=?
+            """, (str(item["id"]),)).fetchone()
+            shadow_receipts = db.execute("""
+                SELECT response_index, status FROM platform_delivery_outbox
+                WHERE platform_id='soroush' AND platform_queue_id=?
+                ORDER BY response_index
+            """, (str(item["id"]),)).fetchall()
+        self.assertEqual(shadow_queue["status"], "pending")
+        self.assertEqual(shadow_queue["response_index"], 1)
+        self.assertIsNone(shadow_queue["locked_by"])
+        self.assertEqual(shadow_queue["lease_until"], 0)
+        self.assertEqual(
+            [(row["response_index"], row["status"]) for row in shadow_receipts],
+            [(0, "sent"), (1, "uncertain"), (2, "pending")],
+        )
+
+        with bot.db_connect() as db:
+            db.execute(
+                "DELETE FROM platform_delivery_outbox WHERE platform_id='soroush' AND platform_queue_id=?",
+                (str(item["id"]),),
+            )
+            db.execute(
+                "DELETE FROM platform_message_queue WHERE platform_id='soroush' AND platform_queue_id=?",
+                (str(item["id"]),),
+            )
             db.execute("DELETE FROM delivery_outbox WHERE queue_id = ?", (item["id"],))
             db.execute("DELETE FROM message_queue WHERE id = ?", (item["id"],))
 

@@ -777,6 +777,13 @@ class DatabaseWorkflowTests(unittest.TestCase):
                 "conversation_history",
                 "feedback_pending",
                 "bot_state",
+                "platform_message_queue",
+                "platform_delivery_outbox",
+                "platform_processed_updates",
+                "platform_dead_letters",
+                "platform_conversation_history",
+                "platform_feedback_pending",
+                "platform_polling_state",
             ):
                 db.execute(f"DELETE FROM {table}")
 
@@ -1205,6 +1212,48 @@ class DatabaseWorkflowTests(unittest.TestCase):
         receipt = bot.db_get_delivery_state(item["id"], 0)
         self.assertEqual(receipt["status"], "uncertain")
         self.assertIn("interrupted", receipt["last_error"])
+        with bot.db_connect() as db:
+            shadow_receipt = db.execute("""
+                SELECT status, last_error FROM platform_delivery_outbox
+                WHERE platform_id='soroush' AND platform_queue_id=? AND response_index=0
+            """, (str(item["id"]),)).fetchone()
+            shadow_queue = db.execute("""
+                SELECT status, locked_by, lease_until FROM platform_message_queue
+                WHERE platform_id='soroush' AND platform_queue_id=?
+            """, (str(item["id"]),)).fetchone()
+        self.assertEqual(shadow_receipt["status"], "uncertain")
+        self.assertIn("interrupted", shadow_receipt["last_error"])
+        self.assertEqual(shadow_queue["status"], "pending")
+        self.assertIsNone(shadow_queue["locked_by"])
+        self.assertEqual(shadow_queue["lease_until"], 0)
+
+    def test_interrupted_recovery_fails_closed_on_missing_shadow_receipt(self):
+        self.assertTrue(bot.db_enqueue_updates([(2007, "chat-recovery", "hello")], 2008))
+        item = bot.db_claim_next_message("recovery-worker")
+        self.assertTrue(bot.db_prepare_response_plan(
+            item["id"], "recovery-worker",
+            [{"chat_id": "chat-recovery", "text": "possibly sent"}],
+        ))
+        self.assertTrue(bot.db_mark_delivery_sending(item["id"], 0))
+        with bot.db_connect() as db:
+            db.execute("""
+                DELETE FROM platform_delivery_outbox
+                WHERE platform_id='soroush' AND platform_queue_id=? AND response_index=0
+            """, (str(item["id"]),))
+        with self.assertRaisesRegex(RuntimeError, "outbox mirror mismatch"):
+            bot.db_recover_interrupted_jobs()
+        with bot.db_connect() as db:
+            legacy_receipt = db.execute(
+                "SELECT status FROM delivery_outbox WHERE queue_id=? AND response_index=0",
+                (item["id"],),
+            ).fetchone()
+            legacy_queue = db.execute(
+                "SELECT status, locked_by FROM message_queue WHERE id=?",
+                (item["id"],),
+            ).fetchone()
+        self.assertEqual(legacy_receipt["status"], "sending")
+        self.assertEqual(legacy_queue["status"], "processing")
+        self.assertEqual(legacy_queue["locked_by"], "recovery-worker")
 
     def test_weather_cancel_does_not_break_feedback_cancel(self):
         bot.db_set_state("weather_pending_123", str(int(time.time()) + 300))

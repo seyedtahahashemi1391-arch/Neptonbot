@@ -718,25 +718,91 @@ def db_feedback_is_pending(chat_id):
 
 
 def db_recover_interrupted_jobs():
-    """Recover claims without blindly resending deliveries interrupted mid-flight."""
+    """Recover legacy and Soroush shadow claims atomically without unsafe resends."""
+    now = time.time()
+    error = "worker interrupted during external delivery"
     with db_connect() as db:
         db.execute("BEGIN" if USE_POSTGRES else "BEGIN IMMEDIATE")
-        db.execute("""
+        lock_suffix = " FOR UPDATE" if USE_POSTGRES else ""
+
+        legacy_sending = db.execute(
+            "SELECT queue_id, response_index FROM delivery_outbox WHERE status='sending'"
+            + lock_suffix
+        ).fetchall()
+        shadow_sending = db.execute(
+            "SELECT platform_queue_id, response_index FROM platform_delivery_outbox "
+            "WHERE platform_id='soroush' AND status='sending'" + lock_suffix
+        ).fetchall()
+        legacy_receipts = {
+            (str(row["queue_id"]), int(row["response_index"])) for row in legacy_sending
+        }
+        shadow_receipts = {
+            (str(row["platform_queue_id"]), int(row["response_index"]))
+            for row in shadow_sending
+        }
+        if legacy_receipts != shadow_receipts:
+            db.rollback()
+            logger.critical(
+                "Refusing interrupted-job recovery: sending outbox mirror mismatch legacy=%s shadow=%s",
+                len(legacy_receipts), len(shadow_receipts),
+            )
+            raise RuntimeError("Interrupted-job recovery found an outbox mirror mismatch")
+
+        legacy_processing = db.execute(
+            "SELECT id FROM message_queue WHERE status='processing'" + lock_suffix
+        ).fetchall()
+        shadow_processing = db.execute(
+            "SELECT platform_queue_id FROM platform_message_queue "
+            "WHERE platform_id='soroush' AND status='processing'" + lock_suffix
+        ).fetchall()
+        legacy_queue_ids = {str(row["id"]) for row in legacy_processing}
+        shadow_queue_ids = {str(row["platform_queue_id"]) for row in shadow_processing}
+        if legacy_queue_ids != shadow_queue_ids:
+            db.rollback()
+            logger.critical(
+                "Refusing interrupted-job recovery: processing queue mirror mismatch legacy=%s shadow=%s",
+                len(legacy_queue_ids), len(shadow_queue_ids),
+            )
+            raise RuntimeError("Interrupted-job recovery found a queue mirror mismatch")
+
+        legacy_outbox_changed = db.execute("""
             UPDATE delivery_outbox
-            SET status = 'uncertain', updated_at = ?,
-                last_error = 'worker interrupted during external delivery'
-            WHERE status = 'sending'
-        """, (time.time(),))
-        cursor = db.execute("""
+            SET status='uncertain', updated_at=?, last_error=?
+            WHERE status='sending'
+        """, (now, error)).rowcount
+        shadow_outbox_changed = db.execute("""
+            UPDATE platform_delivery_outbox
+            SET status='uncertain', updated_at=?, last_error=?
+            WHERE platform_id='soroush' AND status='sending'
+        """, (now, error)).rowcount
+        if legacy_outbox_changed != shadow_outbox_changed:
+            db.rollback()
+            raise RuntimeError("Interrupted-job recovery changed different outbox row counts")
+
+        legacy_queue_changed = db.execute("""
             UPDATE message_queue
-            SET status = 'pending', retry_at = 0,
-                lease_until = 0, locked_by = NULL
-            WHERE status = 'processing'
-        """)
+            SET status='pending', retry_at=0, lease_until=0, locked_by=NULL
+            WHERE status='processing'
+        """).rowcount
+        shadow_queue_changed = db.execute("""
+            UPDATE platform_message_queue
+            SET status='pending', retry_at=0, lease_until=0, locked_by=NULL
+            WHERE platform_id='soroush' AND status='processing'
+        """).rowcount
+        if legacy_queue_changed != shadow_queue_changed:
+            db.rollback()
+            raise RuntimeError("Interrupted-job recovery changed different queue row counts")
         db.commit()
-    if cursor.rowcount:
-        logger.warning("Recovered %s interrupted queue item(s)", cursor.rowcount)
+
+    if legacy_queue_changed:
+        logger.warning("Recovered %s interrupted queue item(s)", legacy_queue_changed)
         _queue_wakeup.set()
+    if legacy_outbox_changed:
+        logger.warning("Quarantined %s interrupted delivery receipt(s) as uncertain", legacy_outbox_changed)
+    return {
+        "recovered_queue_items": legacy_queue_changed,
+        "quarantined_deliveries": legacy_outbox_changed,
+    }
 
 def db_queue_stats():
     """Read queue, outbox, and dead-letter counters in one database round trip."""

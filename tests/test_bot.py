@@ -777,6 +777,13 @@ class DatabaseWorkflowTests(unittest.TestCase):
                 "conversation_history",
                 "feedback_pending",
                 "bot_state",
+                "platform_message_queue",
+                "platform_delivery_outbox",
+                "platform_processed_updates",
+                "platform_dead_letters",
+                "platform_conversation_history",
+                "platform_feedback_pending",
+                "platform_polling_state",
             ):
                 db.execute(f"DELETE FROM {table}")
 

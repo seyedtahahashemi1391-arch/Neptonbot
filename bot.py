@@ -1804,21 +1804,44 @@ def _start_platform_runtime():
     from platform_registry import build_default_registry
     from platform_runtime import PlatformRuntimeManager
     from platform_transports import create_registered_bot_api_adapter
+    from runtime_storage import PlatformInboxStorage, PlatformRuntimeContext
 
     registry = build_default_registry()
     configured = {}
-    for platform_id, token_name in (
-        ("telegram", "TELEGRAM_BOT_TOKEN"),
-        ("bale", "BALE_BOT_TOKEN"),
+    commands = [
+        {"command": "start", "description": "شروع"},
+        {"command": "help", "description": "راهنمای ربات"},
+        {"command": "feedback", "description": "ارسال نظر"},
+        {"command": "cancel", "description": "لغو"},
+        {"command": "admin", "description": "پنل مدیریت"},
+        {"command": "reset", "description": "پاک کردن حافظه"},
+    ]
+    for platform_id, token_name, admin_name in (
+        ("telegram", "TELEGRAM_BOT_TOKEN", "TELEGRAM_ADMIN_CHAT_ID"),
+        ("bale", "BALE_BOT_TOKEN", "BALE_ADMIN_CHAT_ID"),
     ):
         if not os.getenv(token_name, "").strip():
             continue
         try:
             adapter = create_registered_bot_api_adapter(registry, platform_id)
+            try:
+                if not adapter.register_commands(commands):
+                    logger.warning("Provider command registration was not confirmed platform=%s", platform_id)
+            except Exception as exc:
+                logger.warning(
+                    "Provider command registration failed platform=%s error_type=%s",
+                    platform_id, type(exc).__name__,
+                )
             configured[platform_id] = {
                 "adapter": adapter,
                 "plan_builder": make_platform_plan_builder(platform_id),
             }
+            configured_admin = os.getenv(admin_name, "").strip()
+            if configured_admin:
+                context = PlatformRuntimeContext(platform_id)
+                with db_connect() as db:
+                    PlatformInboxStorage(db).set_admin_chat_id(context, configured_admin)
+        
         except Exception as exc:
             logger.error(
                 "Multi-platform adapter configuration skipped platform=%s error_type=%s",

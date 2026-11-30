@@ -2,7 +2,7 @@ import threading
 import unittest
 from contextlib import contextmanager
 
-from platform_runtime import PlatformRuntimeManager
+from platform_runtime import PlatformRuntimeManager, resolve_active_platform
 
 
 class FakeAdapter:
@@ -29,6 +29,19 @@ class FakeWorker:
 
     def process_once(self):
         return "idle"
+
+
+class ActivePlatformResolutionTests(unittest.TestCase):
+    def test_requires_exactly_one_supported_provider(self):
+        self.assertIsNone(resolve_active_platform(None))
+        self.assertIsNone(resolve_active_platform(" "))
+        self.assertEqual(resolve_active_platform(" BALE "), "bale")
+        self.assertEqual(resolve_active_platform("Telegram"), "telegram")
+        self.assertEqual(resolve_active_platform("rubika"), "rubika")
+        with self.assertRaises(ValueError):
+            resolve_active_platform("telegram,bale")
+        with self.assertRaises(ValueError):
+            resolve_active_platform("soroush")
 
 
 class PlatformRuntimeManagerTests(unittest.TestCase):

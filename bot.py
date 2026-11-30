@@ -15,6 +15,7 @@ import requests
 from requests.adapters import HTTPAdapter
 from flask import Flask, jsonify
 import sentry_sdk
+from platform_adapters import SoroushPlusAdapter  # retained for legacy test/integration patch points
 from platform_registry import build_default_registry
 from platform_storage import mirror_soroush_inbox_batch_in_transaction
 from sentry_sdk import metrics as sentry_metrics

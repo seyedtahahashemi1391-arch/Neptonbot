@@ -1802,9 +1802,21 @@ def _start_platform_runtime():
         return False
 
     from platform_registry import build_default_registry
-    from platform_runtime import PlatformRuntimeManager
+    from platform_runtime import PlatformRuntimeManager, resolve_active_platform
     from platform_transports import create_registered_bot_api_adapter
     from runtime_storage import PlatformInboxStorage, PlatformRuntimeContext
+
+    try:
+        active_platform = resolve_active_platform(os.getenv("NEPTON_ACTIVE_PLATFORM"))
+    except ValueError as exc:
+        logger.error("Multi-platform activation refused: %s", str(exc))
+        return False
+    if active_platform is None:
+        logger.warning(
+            "Multi-platform flag is enabled but NEPTON_ACTIVE_PLATFORM is unset; "
+            "no external provider will be started"
+        )
+        return False
 
     registry = build_default_registry()
     configured = {}
@@ -1824,9 +1836,15 @@ def _start_platform_runtime():
         ("bale", "BALE_BOT_TOKEN", "BALE_ADMIN_CHAT_ID"),
         ("rubika", "RUBIKA_BOT_TOKEN", "RUBIKA_ADMIN_CHAT_ID"),
     ):
-        if not os.getenv(token_name, "").strip():
+        if platform_id != active_platform:
             continue
+        if not os.getenv(token_name, "").strip():
+            logger.error("Selected platform has no configured provider token platform=%s", platform_id)
+            return False
         try:
+            configured_admin = os.getenv(admin_name, "").strip()
+            if platform_id == "rubika" and configured_admin and not configured_admin.startswith("b0"):
+                raise ValueError("RUBIKA_ADMIN_CHAT_ID must be a private b0 chat identifier")
             if platform_id == "rubika":
                 from platform_transports import create_registered_rubika_adapter
                 adapter = create_registered_rubika_adapter(registry)
@@ -1844,10 +1862,7 @@ def _start_platform_runtime():
                 "adapter": adapter,
                 "plan_builder": make_platform_plan_builder(platform_id),
             }
-            configured_admin = os.getenv(admin_name, "").strip()
             if configured_admin:
-                if platform_id == "rubika" and not configured_admin.startswith("b0"):
-                    raise ValueError("RUBIKA_ADMIN_CHAT_ID must be a private b0 chat identifier")
                 context = PlatformRuntimeContext(platform_id)
                 with db_connect() as db:
                     PlatformInboxStorage(db).set_admin_chat_id(context, configured_admin)
@@ -1860,7 +1875,7 @@ def _start_platform_runtime():
 
     if not configured:
         logger.warning(
-            "Multi-platform runtime requested but no valid Telegram/Bale/Rubika credentials are configured"
+            "Multi-platform runtime could not configure the selected provider"
         )
         return False
 

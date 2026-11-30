@@ -3,6 +3,9 @@ import unittest
 
 from platform_storage import (
     get_platform_cursor,
+    acquire_platform_runtime_lease,
+    renew_platform_runtime_lease,
+    release_platform_runtime_lease,
     initialize_platform_storage,
     is_platform_feedback_pending,
     mark_platform_update_processed,
@@ -163,6 +166,61 @@ class PlatformStorageTests(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM processed_updates").fetchone()[0],0)
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM message_queue").fetchone()[0],0)
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM platform_message_queue").fetchone()[0],0)
+
+
+    def test_platform_runtime_lease_is_exclusive_renewable_and_owner_scoped(self):
+        initialize_platform_storage(self.db)
+        self.db.commit()
+        self.assertTrue(acquire_platform_runtime_lease(
+            self.db, "telegram", "worker-a", 100.0, 60.0
+        ))
+        self.assertFalse(acquire_platform_runtime_lease(
+            self.db, "telegram", "worker-b", 110.0, 60.0
+        ))
+        self.assertFalse(renew_platform_runtime_lease(
+            self.db, "telegram", "worker-b", 120.0, 60.0
+        ))
+        self.assertTrue(renew_platform_runtime_lease(
+            self.db, "telegram", "worker-a", 120.0, 60.0
+        ))
+        self.assertFalse(release_platform_runtime_lease(
+            self.db, "telegram", "worker-b", 121.0
+        ))
+        self.assertFalse(acquire_platform_runtime_lease(
+            self.db, "telegram", "worker-b", 179.0, 60.0
+        ))
+        self.assertTrue(release_platform_runtime_lease(
+            self.db, "telegram", "worker-a", 180.0
+        ))
+        self.assertTrue(acquire_platform_runtime_lease(
+            self.db, "telegram", "worker-b", 181.0, 60.0
+        ))
+
+    def test_platform_runtime_lease_expires_and_isolated_by_platform(self):
+        initialize_platform_storage(self.db)
+        self.db.commit()
+        self.assertTrue(acquire_platform_runtime_lease(
+            self.db, "bale", "owner-a", 10.0, 5.0
+        ))
+        self.assertTrue(acquire_platform_runtime_lease(
+            self.db, "telegram", "owner-b", 11.0, 5.0
+        ))
+        self.assertTrue(acquire_platform_runtime_lease(
+            self.db, "bale", "owner-c", 15.0, 5.0
+        ))
+
+    def test_platform_runtime_lease_rejects_invalid_inputs(self):
+        initialize_platform_storage(self.db)
+        self.db.commit()
+        for args in [
+            ("Telegram", "owner", 1.0, 10.0),
+            ("telegram", "", 1.0, 10.0),
+            ("telegram", "owner", float("nan"), 10.0),
+            ("telegram", "owner", 1.0, 0.0),
+        ]:
+            with self.subTest(args=args):
+                with self.assertRaises(ValueError):
+                    acquire_platform_runtime_lease(self.db, *args)
 
     def test_opaque_cursors_are_kept_separate_per_platform(self):
         initialize_platform_storage(self.db)

@@ -49,7 +49,7 @@ class SoroushPlusAdapterTests(unittest.TestCase):
             "ok": True,
             "result": [
                 {"update_id": 1, "message": {"chat": {"id": "g1", "type": "group"}, "text": "ignore"}},
-                {"update_id": 2, "channel_post": {"chat": {"id": "c1", "type": "channel"}, "text": "ignore"}},
+                {"update_id": 2, "channel_post": {"chat": {"id": "b0c1", "type": "channel"}, "text": "ignore"}},
                 {"update_id": 3, "message": {"chat": {"id": "p1", "type": "private"}, "text": "keep"}},
             ],
         }])
@@ -207,15 +207,15 @@ class RubikaAdapterTests(unittest.TestCase):
             "data": {
                 "updates": [{
                     "type": "NewMessage",
-                    "chat_id": "chat-guid",
-                    "new_message": {"message_id": "msg-7", "text": "سلام"},
+                    "chat_id": "b0chat-guid",
+                    "new_message": {"message_id": "msg-7", "text": "سلام", "sender_type": "User"},
                 }],
                 "next_offset_id": "cursor-next",
             },
         }])
         batch = adapter.fetch_updates("cursor-prev")
         self.assertEqual(batch.messages[0].platform, "rubika")
-        self.assertEqual(batch.messages[0].chat_id, "chat-guid")
+        self.assertEqual(batch.messages[0].chat_id, "b0chat-guid")
         self.assertEqual(batch.messages[0].update_id, "msg-7")
         self.assertEqual(batch.next_offset, "cursor-next")
         self.assertEqual(transport.calls, [("getUpdates", {"limit": 100, "offset_id": "cursor-prev"})])
@@ -224,14 +224,74 @@ class RubikaAdapterTests(unittest.TestCase):
         adapter, _ = self.make_adapter([{
             "status": "OK",
             "updates": [
-                {"type": "NewMessage", "chat_id": "c1", "new_message": {"message_id": "m1", "text": "hello"}},
-                {"type": "OtherEvent", "chat_id": "c2"},
+                {"type": "NewMessage", "chat_id": "b0c1", "new_message": {"message_id": "m1", "text": "hello", "sender_type": "User"}},
+                {"type": "OtherEvent", "chat_id": "g0c2"},
             ],
             "next_offset_id": "cursor-2",
         }])
         batch = adapter.fetch_updates()
         self.assertEqual(len(batch.messages), 1)
         self.assertEqual(batch.messages[0].text, "hello")
+
+    def test_rubika_drops_group_unknown_and_non_user_events_and_maps_started_bot(self):
+        adapter, _ = self.make_adapter([{
+            "status": "OK",
+            "data": {
+                "updates": [
+                    {"type": "NewMessage", "chat_id": "g0group", "new_message": {
+                        "message_id": "g1", "text": "group", "sender_type": "User"
+                    }},
+                    {"type": "NewMessage", "chat_id": "unknown", "new_message": {
+                        "message_id": "u1", "text": "unknown", "sender_type": "User"
+                    }},
+                    {"type": "NewMessage", "chat_id": "b0bot", "new_message": {
+                        "message_id": "b1", "text": "bot", "sender_type": "Bot"
+                    }},
+                    {"type": "StartedBot", "chat_id": "b0user", "update_id": "start-1"},
+                    {"type": "NewMessage", "chat_id": "b0user", "new_message": {
+                        "message_id": "m1", "text": "سلام", "sender_type": "User"
+                    }},
+                ],
+                "next_offset_id": "cursor-3",
+            },
+        }])
+        batch = adapter.fetch_updates()
+        self.assertEqual([(m.chat_id, m.text) for m in batch.messages], [
+            ("b0user", "/start"),
+            ("b0user", "سلام"),
+        ])
+
+    def test_rubika_requires_cursor_for_nonempty_update_batch(self):
+        adapter, _ = self.make_adapter([{
+            "status": "OK",
+            "data": {"updates": [{
+                "type": "NewMessage", "chat_id": "b0user",
+                "new_message": {"message_id": "m1", "text": "سلام", "sender_type": "User"},
+            }]},
+        }])
+        with self.assertRaises(AdapterError):
+            adapter.fetch_updates()
+
+    def test_rubika_rejects_non_private_outbound_chat(self):
+        adapter, _ = self.make_adapter([])
+        with self.assertRaises(ValueError):
+            adapter.send_message("g0group", "do not send")
+
+    def test_rubika_translates_shared_keyboard_to_native_chat_keypad(self):
+        adapter, transport = self.make_adapter([{
+            "status": "OK", "data": {"message_id": "sent-2"}
+        }])
+        markup = {
+            "keyboard": [[{"text": "راهنما"}, {"text": "ارسال نظر"}]],
+            "resize_keyboard": True,
+            "one_time_keyboard": False,
+        }
+        self.assertTrue(adapter.send_message("b0user", "شروع", markup))
+        self.assertEqual(transport.calls[0][1]["chat_keypad_type"], "New")
+        self.assertEqual(
+            transport.calls[0][1]["chat_keypad"]["rows"][0]["buttons"][0],
+            {"id": "nepton-0-0", "type": "Simple", "button_text": "راهنما"},
+        )
 
     def test_polling_rejects_unconfirmed_or_malformed_response(self):
         adapter, _ = self.make_adapter([{"status": "ERROR"}])
@@ -245,15 +305,15 @@ class RubikaAdapterTests(unittest.TestCase):
             "status": "OK", "data": {"message_id": "sent-1"}
         }])
         markup = {"inline_keypad": {"rows": []}, "reply_to_message_id": "incoming-1"}
-        self.assertTrue(adapter.send_message("chat-1", "hello", markup))
+        self.assertTrue(adapter.send_message("b0chat-1", "hello", markup))
         self.assertEqual(transport.calls[0], (
             "sendMessage",
-            {"chat_id": "chat-1", "text": "hello", **markup},
+            {"chat_id": "b0chat-1", "text": "hello", **markup},
         ))
 
     def test_send_message_does_not_confirm_missing_receipt_or_retry(self):
         adapter, _ = self.make_adapter([{"status": "OK", "data": {}}])
-        self.assertFalse(adapter.send_message("chat-1", "hello"))
+        self.assertFalse(adapter.send_message("b0chat-1", "hello"))
 
     def test_set_commands_uses_rubika_method_and_parameter(self):
         adapter, transport = self.make_adapter([{"status": "OK"}])

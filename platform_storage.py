@@ -124,6 +124,84 @@ def initialize_platform_storage(db: Any) -> None:
     """)
 
 
+def acquire_platform_runtime_lease(
+    db: Any,
+    platform_id: str,
+    owner_id: str,
+    now: float,
+    lease_seconds: float = 180.0,
+) -> bool:
+    """Atomically acquire an exclusive runtime lease for one platform."""
+    platform_id = _platform_id(platform_id)
+    if not isinstance(owner_id, str) or not owner_id or len(owner_id) > 256:
+        raise ValueError("owner_id must contain 1..256 characters")
+    if isinstance(now, bool) or not isinstance(now, (int, float)) or not math.isfinite(float(now)):
+        raise ValueError("now must be a finite timestamp")
+    if isinstance(lease_seconds, bool) or not isinstance(lease_seconds, (int, float)):
+        raise ValueError("lease_seconds must be a positive finite number")
+    if not math.isfinite(float(lease_seconds)) or float(lease_seconds) <= 0:
+        raise ValueError("lease_seconds must be a positive finite number")
+    now = float(now)
+    lease_until = now + float(lease_seconds)
+    with platform_transaction(db):
+        result = db.execute("""
+            INSERT INTO platform_runtime_leases(
+                platform_id, owner_id, lease_until, updated_at
+            ) VALUES(?, ?, ?, ?)
+            ON CONFLICT(platform_id) DO UPDATE SET
+                owner_id = excluded.owner_id,
+                lease_until = excluded.lease_until,
+                updated_at = excluded.updated_at
+            WHERE platform_runtime_leases.lease_until <= ?
+               OR platform_runtime_leases.owner_id = excluded.owner_id
+        """, (platform_id, owner_id, lease_until, now, now))
+        return result.rowcount == 1
+
+
+def renew_platform_runtime_lease(
+    db: Any,
+    platform_id: str,
+    owner_id: str,
+    now: float,
+    lease_seconds: float = 180.0,
+) -> bool:
+    """Extend a lease only while its current owner still holds it."""
+    platform_id = _platform_id(platform_id)
+    if not isinstance(owner_id, str) or not owner_id or len(owner_id) > 256:
+        raise ValueError("owner_id must contain 1..256 characters")
+    if isinstance(now, bool) or not isinstance(now, (int, float)) or not math.isfinite(float(now)):
+        raise ValueError("now must be a finite timestamp")
+    if isinstance(lease_seconds, bool) or not isinstance(lease_seconds, (int, float)):
+        raise ValueError("lease_seconds must be a positive finite number")
+    if not math.isfinite(float(lease_seconds)) or float(lease_seconds) <= 0:
+        raise ValueError("lease_seconds must be a positive finite number")
+    now = float(now)
+    with platform_transaction(db):
+        result = db.execute("""
+            UPDATE platform_runtime_leases
+            SET lease_until = ?, updated_at = ?
+            WHERE platform_id = ? AND owner_id = ? AND lease_until > ?
+        """, (now + float(lease_seconds), now, platform_id, owner_id, now))
+        return result.rowcount == 1
+
+
+def release_platform_runtime_lease(
+    db: Any, platform_id: str, owner_id: str, now: float
+) -> bool:
+    """Release only the lease owned by the caller; never another runtime's."""
+    platform_id = _platform_id(platform_id)
+    if not isinstance(owner_id, str) or not owner_id or len(owner_id) > 256:
+        raise ValueError("owner_id must contain 1..256 characters")
+    if isinstance(now, bool) or not isinstance(now, (int, float)) or not math.isfinite(float(now)):
+        raise ValueError("now must be a finite timestamp")
+    with platform_transaction(db):
+        result = db.execute("""
+            DELETE FROM platform_runtime_leases
+            WHERE platform_id = ? AND owner_id = ?
+        """, (platform_id, owner_id))
+        return result.rowcount == 1
+
+
 def get_platform_cursor(db: Any, platform_id: str) -> str | None:
     platform_id = _platform_id(platform_id)
     row = db.execute(

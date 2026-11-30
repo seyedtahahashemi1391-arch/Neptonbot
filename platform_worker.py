@@ -1,0 +1,184 @@
+"""Opt-in platform-scoped queue worker.
+
+This worker is deliberately not started by bot.py. It provides the durable
+claim -> plan -> outbox -> receipt lifecycle for a future reviewed runtime
+cutover while keeping provider delivery behind the adapter contract.
+"""
+from __future__ import annotations
+
+import json
+import time
+from typing import Any, Callable, Mapping
+
+from platform_adapters import PlatformAdapter
+from platform_storage import PLATFORM_WORKER_LEASE_SECONDS
+from runtime_storage import PlatformInboxStorage, PlatformRuntimeContext
+
+
+class PlatformWorkerError(RuntimeError):
+    """Raised when a platform worker cannot safely advance its queue item."""
+
+
+class PlatformWorker:
+    def __init__(
+        self,
+        *,
+        context: PlatformRuntimeContext,
+        adapter: PlatformAdapter,
+        storage: PlatformInboxStorage,
+        worker_id: str,
+        plan_builder: Callable[[Mapping[str, Any], list[Mapping[str, Any]]], Mapping[str, Any]],
+        clock: Callable[[], float] = time.time,
+        retry_delay: float = 30.0,
+    ) -> None:
+        if not isinstance(context, PlatformRuntimeContext):
+            raise TypeError("context must be a PlatformRuntimeContext")
+        if getattr(adapter, "platform_id", None) != context.platform_id:
+            raise ValueError("adapter platform_id does not match worker context")
+        if not isinstance(worker_id, str) or not worker_id or len(worker_id) > 256:
+            raise ValueError("worker_id must contain 1..256 characters")
+        if not callable(plan_builder):
+            raise TypeError("plan_builder must be callable")
+        if retry_delay <= 0:
+            raise ValueError("retry_delay must be positive")
+        self.context = context
+        self.adapter = adapter
+        self.storage = storage
+        self.worker_id = worker_id
+        self.plan_builder = plan_builder
+        self.clock = clock
+        self.retry_delay = float(retry_delay)
+
+    def process_once(self) -> str:
+        """Process at most one queue item; return idle/sent/retry/uncertain."""
+        now = float(self.clock())
+        item = self.storage.claim_next(self.context, self.worker_id, now)
+        if item is None:
+            return "idle"
+        queue_id = str(item["platform_queue_id"])
+        chat_id = str(item["platform_chat_id"])
+
+        if item.get("response_plan") is None:
+            history = list(self.storage.get_history(self.context, chat_id, 40))
+            result = self.plan_builder(item, history)
+            if not isinstance(result, Mapping):
+                raise PlatformWorkerError("plan_builder must return a mapping")
+            plan = result.get("response_plan")
+            if not isinstance(plan, (list, tuple)):
+                raise PlatformWorkerError("response_plan must be a sequence")
+            lease_until = float(self.clock()) + PLATFORM_WORKER_LEASE_SECONDS
+            saved = self.storage.persist_response_plan(
+                self.context,
+                queue_id,
+                self.worker_id,
+                plan,
+                lease_until,
+                history_user=result.get("history_user"),
+                history_assistant=result.get("history_assistant"),
+                clear_history=result.get("clear_history", False),
+                feedback_action=result.get("feedback_action"),
+            )
+            if not saved:
+                raise PlatformWorkerError("claim lost before response plan was persisted")
+            response_plan = list(plan)
+            response_index = 0
+        else:
+            try:
+                response_plan = json.loads(item["response_plan"])
+            except (TypeError, ValueError) as exc:
+                raise PlatformWorkerError("stored response plan is invalid") from exc
+            if not isinstance(response_plan, list):
+                raise PlatformWorkerError("stored response plan must be a list")
+            response_index = int(item.get("response_index") or 0)
+
+        while response_index < len(response_plan):
+            lease_until = float(self.clock()) + PLATFORM_WORKER_LEASE_SECONDS
+            if not self.storage.renew_claim(
+                self.context, queue_id, self.worker_id, lease_until
+            ):
+                raise PlatformWorkerError("claim lease was lost before delivery")
+            receipt = self.storage.get_delivery(
+                self.context, queue_id, response_index
+            )
+            if receipt is None:
+                raise PlatformWorkerError("response plan has no matching outbox receipt")
+            status = receipt.get("status")
+            if status == "sent":
+                if not self.storage.advance_response(
+                    self.context, queue_id, self.worker_id, response_index
+                ):
+                    raise PlatformWorkerError("could not advance past sent receipt")
+                response_index += 1
+                continue
+            if status == "uncertain":
+                self.storage.move_to_dead_letter(
+                    self.context, queue_id, self.worker_id,
+                    "delivery outcome uncertain; manual reconciliation required",
+                )
+                return "uncertain"
+            if status != "pending":
+                raise PlatformWorkerError(
+                    f"outbox receipt is not deliverable (status={status!r})"
+                )
+            if not self.storage.transition_delivery(
+                self.context, queue_id, response_index, "pending", "sending"
+            ):
+                raise PlatformWorkerError("outbox receipt claim was lost")
+
+            try:
+                delivered = self.adapter.send_message(
+                    str(receipt["platform_chat_id"]),
+                    str(receipt["message_text"]),
+                    json.loads(receipt["reply_markup"])
+                    if receipt.get("reply_markup") else None,
+                )
+            except Exception as exc:
+                self.storage.transition_delivery(
+                    self.context, queue_id, response_index,
+                    "sending", "uncertain", type(exc).__name__,
+                )
+                self.storage.move_to_dead_letter(
+                    self.context, queue_id, self.worker_id,
+                    "provider call raised; delivery outcome is ambiguous",
+                )
+                return "uncertain"
+
+            if delivered is not True:
+                self.storage.transition_delivery(
+                    self.context, queue_id, response_index,
+                    "sending", "pending", "provider explicitly rejected delivery",
+                )
+                # A retry is safe only when no earlier part has been delivered.
+                # Otherwise leave the claimed item to expire; the next worker
+                # resumes at response_index and will not replay sent parts.
+                any_sent = any(
+                    self.storage.get_delivery(self.context, queue_id, index).get("status") == "sent"
+                    for index in range(response_index)
+                )
+                if not any_sent:
+                    self.storage.retry_item(
+                        self.context, queue_id, self.worker_id,
+                        float(self.clock()) + self.retry_delay,
+                        "provider explicitly rejected delivery",
+                    )
+                return "retry"
+
+            if not self.storage.transition_delivery(
+                self.context, queue_id, response_index, "sending", "sent"
+            ):
+                # Provider accepted the message but receipt persistence failed:
+                # never retry automatically; quarantine the ambiguous outcome.
+                self.storage.move_to_dead_letter(
+                    self.context, queue_id, self.worker_id,
+                    "provider accepted delivery but sent receipt could not be committed",
+                )
+                return "uncertain"
+            if not self.storage.advance_response(
+                self.context, queue_id, self.worker_id, response_index
+            ):
+                raise PlatformWorkerError("could not advance after sent receipt")
+            response_index += 1
+
+        if not self.storage.complete_item(self.context, queue_id, self.worker_id):
+            raise PlatformWorkerError("could not atomically complete delivered item")
+        return "sent"

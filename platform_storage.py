@@ -385,12 +385,13 @@ def renew_platform_claim(
         raise ValueError("lease_until must be a finite future timestamp")
     if not math.isfinite(float(lease_until)) or float(lease_until) <= time.time():
         raise ValueError("lease_until must be a finite future timestamp")
-    changed = db.execute("""
-        UPDATE platform_message_queue
-        SET lease_until = ?
-        WHERE platform_id = ? AND platform_queue_id = ?
-          AND status = 'processing' AND locked_by = ?
-    """, (float(lease_until), platform_id, queue_id, worker_id)).rowcount
+    with platform_transaction(db):
+        changed = db.execute("""
+            UPDATE platform_message_queue
+            SET lease_until = ?
+            WHERE platform_id = ? AND platform_queue_id = ?
+              AND status = 'processing' AND locked_by = ?
+        """, (float(lease_until), platform_id, queue_id, worker_id)).rowcount
     return changed == 1
 
 
@@ -536,15 +537,16 @@ def transition_platform_delivery(
         last_error = None
 
     attempts_sql = ", attempts = attempts + 1" if (expected_status, new_status) == ("pending", "sending") else ""
-    changed = db.execute(f"""
-        UPDATE platform_delivery_outbox
-        SET status = ?, updated_at = ?, last_error = ?{attempts_sql}
-        WHERE platform_id = ? AND platform_queue_id = ?
-          AND response_index = ? AND status = ?
-    """, (
-        new_status, now, last_error, platform_id, queue_id,
-        response_index, expected_status,
-    )).rowcount
+    with platform_transaction(db):
+        changed = db.execute(f"""
+            UPDATE platform_delivery_outbox
+            SET status = ?, updated_at = ?, last_error = ?{attempts_sql}
+            WHERE platform_id = ? AND platform_queue_id = ?
+              AND response_index = ? AND status = ?
+        """, (
+            new_status, now, last_error, platform_id, queue_id,
+            response_index, expected_status,
+        )).rowcount
     return changed == 1
 
 

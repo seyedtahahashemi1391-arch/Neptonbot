@@ -1,8 +1,8 @@
-"""Opt-in platform-scoped queue worker.
+"""Platform-scoped queue worker used by the supervised opt-in runtime.
 
-This worker is deliberately not started by bot.py. It provides the durable
-claim -> plan -> outbox -> receipt lifecycle for a future reviewed runtime
-cutover while keeping provider delivery behind the adapter contract.
+It provides the durable claim -> plan -> outbox -> receipt lifecycle while
+keeping provider delivery behind the adapter contract. Production activation
+remains gated by NEPTON_MULTI_PLATFORM_ENABLED and provider credentials.
 """
 from __future__ import annotations
 

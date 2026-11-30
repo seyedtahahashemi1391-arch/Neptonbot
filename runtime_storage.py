@@ -132,10 +132,6 @@ class PlatformRuntimeStorage(Protocol):
     ) -> None:
         ...
 
-    def is_feedback_pending(
-        self, context: PlatformRuntimeContext, chat_id: str
-    ) -> bool:
-        ...
 
     def get_admin_chat_id(
         self, context: PlatformRuntimeContext

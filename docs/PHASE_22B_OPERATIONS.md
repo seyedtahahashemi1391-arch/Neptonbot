@@ -4,7 +4,7 @@
 
 The production runtime remains Soroush-only unless the explicit
 `NEPTON_MULTI_PLATFORM_ENABLED=1` activation flag is set. The feature branch
-contains a supervised opt-in Telegram/Bale runtime, but it is not enabled by
+contains a supervised opt-in Telegram/Bale/Rubika runtime, but it is not enabled by
 default. Importing modules or constructing the registry does not send requests,
 register commands, poll updates, or start workers.
 
@@ -46,8 +46,8 @@ Tokens must be configured as encrypted environment secrets in the hosting
 provider. Never commit tokens, put them in source files, include them in logs,
 or paste them into issue/PR text.
 
-The default request timeout is 35 seconds to exceed the adapters' default
-25-second long-poll timeout. Bot API error envelopes are returned as structured
+The default Telegram/Bale request timeout is 35 seconds to exceed their adapters'
+25-second long-poll timeout. Rubika uses its own 25-second HTTP timeout. Bot API error envelopes are returned as structured
 responses; they are not silently treated as success.
 
 ## Test commands
@@ -63,12 +63,14 @@ PYTHONPATH=. python tests/postgres_integration.py
 1. Confirm all current GitHub Actions Unit Tests and PostgreSQL Integration
    jobs are green on the latest feature-branch commit.
 2. Run provider-backed end-to-end tests with private test chats and real
-   Telegram/Bale credentials; verify inbound polling, reply delivery, admin
-   feedback, reset, restart recovery, and duplicate suppression.
+   Telegram/Bale/Rubika credentials; verify inbound polling, reply delivery,
+   admin feedback, reset, restart recovery, and duplicate suppression.
 3. Validate provider-specific command-menu and reply-markup compatibility
    against live Telegram and Bale bots.
-4. Implement and verify the authenticated Rubika transport against authoritative
-   API documentation; do not reuse the Telegram/Bale transport.
+4. Independently verify the Rubika v3 endpoint, payloads, response envelopes,
+   command registration and keypad compatibility against authoritative
+   provider documentation, then run a real-token smoke test. Do not reuse the
+   Telegram/Bale transport.
 5. Perform controlled activation one provider at a time, in the agreed order:
    Soroush, Bale and Telegram, then Rubika. Merge/deploy only after explicit
    approval.

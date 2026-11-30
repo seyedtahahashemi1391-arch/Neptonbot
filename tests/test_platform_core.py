@@ -75,6 +75,12 @@ class NeptonPlatformCoreTests(unittest.TestCase):
         )
         self.assertIn("فقط برای مدیر", denied["response_plan"][0]["text"])
         self.assertIn("پنل مدیریت", allowed["response_plan"][0]["text"])
+        buttons = allowed["response_plan"][0]["reply_markup"]["keyboard"]
+        self.assertEqual(buttons, [
+            [{"text": "📊 وضعیت پلتفرم"}],
+            [{"text": "❌ بستن پنل"}],
+        ])
+        self.assertNotIn("گفت‌وگوها", allowed["response_plan"][0]["text"])
 
     def test_creator_and_fixed_answers_keep_required_wording(self):
         creator = self.core.build(self.item("سازنده‌ات کیه؟"), [], admin_chat_id=None, feedback_pending=False)

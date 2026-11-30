@@ -13,11 +13,15 @@ they are not yet the authoritative runtime path for these platforms.
 
 ## Telegram and Bale transport configuration
 
-The isolated feature branch now also includes an opt-in `PlatformPoller` and
-exclusive per-platform runtime lease primitives. They persist normalized inbox
-messages and the provider cursor atomically, and refuse to commit after losing
-the lease. They are not imported by the production bot and do not start a
-polling thread.
+The isolated feature branch now includes an opt-in `PlatformPoller`, an
+outbox-aware `PlatformWorker`, and exclusive per-platform runtime lease
+primitives. The poller persists normalized inbox messages and provider cursors
+atomically. The worker claims platform-scoped queue items, persists response
+plans and outbox receipts, advances only after a confirmed send, commits
+platform-scoped history/feedback, and quarantines ambiguous delivery outcomes.
+Neither component is imported by the production bot or starts a thread. A
+service supervisor and the platform-aware Nepton core callback are still needed
+before they can be run as a complete bot runtime.
 
 The explicit transport factory reads only these environment variables:
 
@@ -46,9 +50,10 @@ PYTHONPATH=. python tests/postgres_integration.py
    deduplication, and queue keys include the platform ID.
 2. Connect normalized inbound updates to the platform inbox transaction and
    opaque provider cursor without advancing the cursor before commit.
-3. Add platform-scoped poller/worker lifecycle and lease ownership.
-4. Route every outbound response through the matching platform adapter and
-   durable outbox; preserve uncertain-delivery quarantine.
+3. Add a supervised platform runtime lifecycle that owns poller and worker
+   loops, shutdown, heartbeats, and bounded backoff.
+4. Connect the worker's plan-builder callback to the shared Nepton AI/command
+   core with platform-scoped identity, admin, history, and feedback context.
 5. Audit shadow/legacy state, run full unit and PostgreSQL CI, and perform
    controlled end-to-end tests with real provider credentials.
 6. Only then enable one provider at a time, in the agreed order: Soroush,

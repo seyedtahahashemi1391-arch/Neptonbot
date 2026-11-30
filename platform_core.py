@@ -18,6 +18,7 @@ class NeptonPlatformCore:
         is_creator_question: Callable[[str], bool],
         creator_answer: str,
         fixed_answer: Callable[[str], str | None],
+        command_handler: Callable[[str, str], str | None] | None = None,
         start_message: str,
         help_message: str,
         max_message_length: int = 3500,
@@ -31,6 +32,9 @@ class NeptonPlatformCore:
         self.is_creator_question = is_creator_question
         self.creator_answer = creator_answer
         self.fixed_answer = fixed_answer
+        if command_handler is not None and not callable(command_handler):
+            raise TypeError("command_handler must be callable or None")
+        self.command_handler = command_handler
         self.start_message = start_message
         self.help_message = help_message
         self.max_message_length = max_message_length
@@ -105,6 +109,14 @@ class NeptonPlatformCore:
                 message = "🛠 پنل مدیریت نپتون\nوضعیت: فعال\nگفت‌وگوها و محتوای پیام کاربران در این پنل نمایش داده نمی‌شود."
             base["response_plan"] = [self._part(chat_id, message)]
             return base
+
+        if self.command_handler is not None:
+            command_answer = self.command_handler(text, chat_id)
+            if command_answer is not None:
+                if not isinstance(command_answer, str) or not command_answer:
+                    raise ValueError("command_handler must return non-empty text or None")
+                base["response_plan"] = [self._part(chat_id, command_answer)]
+                return base
 
         feedback_trigger = command == "/feedback" or normalized in {"ارسال نظر", "💡 ارسال نظر"}
         if command == "/cancel":

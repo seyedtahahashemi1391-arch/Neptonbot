@@ -66,20 +66,34 @@ class PlatformWorker:
 
         if item.get("response_plan") is None:
             history = list(self.storage.get_history(self.context, chat_id, 40))
-            result = self.plan_builder(item, history)
-            if not isinstance(result, Mapping):
-                raise PlatformWorkerError("plan_builder must return a mapping")
-            plan = result.get("response_plan")
-            if isinstance(plan, (str, bytes)) or not isinstance(plan, (list, tuple)):
-                raise PlatformWorkerError("response_plan must be a sequence")
-            for part in plan:
-                if not isinstance(part, Mapping):
-                    raise PlatformWorkerError("each response plan part must be a mapping")
-                target_chat = part.get("chat_id")
-                if isinstance(target_chat, bool) or str(target_chat) != chat_id:
-                    raise PlatformWorkerError(
-                        "private-chat worker may only deliver to the originating chat"
-                    )
+            try:
+                result = self.plan_builder(item, history)
+            except Exception as exc:
+                self.storage.retry_item(
+                    self.context, queue_id, self.worker_id,
+                    float(self.clock()) + self.retry_delay,
+                    f"response planner failed: {type(exc).__name__}",
+                )
+                return "retry"
+            plan = result.get("response_plan") if isinstance(result, Mapping) else None
+            invalid_plan = (
+                not isinstance(result, Mapping)
+                or isinstance(plan, (str, bytes))
+                or not isinstance(plan, (list, tuple))
+            )
+            if not invalid_plan:
+                invalid_plan = any(
+                    not isinstance(part, Mapping)
+                    or isinstance(part.get("chat_id"), bool)
+                    or str(part.get("chat_id")) != chat_id
+                    for part in plan
+                )
+            if invalid_plan:
+                self.storage.move_to_dead_letter(
+                    self.context, queue_id, self.worker_id,
+                    "invalid response plan or recipient outside originating private chat",
+                )
+                return "blocked"
             lease_until = float(self.clock()) + PLATFORM_WORKER_LEASE_SECONDS
             saved = self.storage.persist_response_plan(
                 self.context,
@@ -102,7 +116,22 @@ class PlatformWorker:
             except (TypeError, ValueError) as exc:
                 raise PlatformWorkerError("stored response plan is invalid") from exc
             if not isinstance(response_plan, list):
-                raise PlatformWorkerError("stored response plan must be a list")
+                self.storage.move_to_dead_letter(
+                    self.context, queue_id, self.worker_id,
+                    "stored response plan is not a list",
+                )
+                return "blocked"
+            if any(
+                not isinstance(part, Mapping)
+                or isinstance(part.get("chat_id"), bool)
+                or str(part.get("chat_id")) != chat_id
+                for part in response_plan
+            ):
+                self.storage.move_to_dead_letter(
+                    self.context, queue_id, self.worker_id,
+                    "stored response plan targets a different chat",
+                )
+                return "blocked"
             response_index = int(item.get("response_index") or 0)
 
         while response_index < len(response_plan):
@@ -117,9 +146,11 @@ class PlatformWorker:
             if receipt is None:
                 raise PlatformWorkerError("response plan has no matching outbox receipt")
             if str(receipt.get("platform_chat_id")) != chat_id:
-                raise PlatformWorkerError(
-                    "outbox recipient does not match the originating private chat"
+                self.storage.move_to_dead_letter(
+                    self.context, queue_id, self.worker_id,
+                    "outbox recipient does not match the originating private chat",
                 )
+                return "blocked"
             status = receipt.get("status")
             if status == "sent":
                 if not self.storage.advance_response(

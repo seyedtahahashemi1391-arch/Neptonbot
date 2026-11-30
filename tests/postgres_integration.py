@@ -29,6 +29,29 @@ class PostgreSQLIntegrationTests(unittest.TestCase):
         bot.init_database()  # migrations must be safe to repeat
         cls.suffix = uuid.uuid4().hex[:12]
 
+    def setUp(self):
+        # The CI database is shared by methods in this test class. Clear
+        # message-related legacy and shadow fixtures before every test so
+        # platform-only adapter fixtures cannot leak into live-path recovery.
+        with bot.db_connect() as db:
+            for table in (
+                "message_queue",
+                "delivery_outbox",
+                "processed_updates",
+                "dead_letters",
+                "conversation_history",
+                "feedback_pending",
+                "platform_message_queue",
+                "platform_delivery_outbox",
+                "platform_processed_updates",
+                "platform_dead_letters",
+                "platform_conversation_history",
+                "platform_feedback_pending",
+                "platform_polling_state",
+                "bot_state",
+            ):
+                db.execute(f"DELETE FROM {table}")
+
     def _chat_id(self, label):
         return f"pg-ci-{self.suffix}-{label}"
 

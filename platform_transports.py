@@ -31,7 +31,7 @@ class BotAPIHTTPTransport:
         base_url: str,
         *,
         session: Any = None,
-        timeout: float = 20.0,
+        timeout: float = 35.0,
     ) -> None:
         if platform_id not in _PROVIDER_CONFIG:
             raise ValueError("Unsupported Bot API platform")
@@ -82,7 +82,7 @@ def create_bot_api_transport(
     *,
     environ: Mapping[str, str] | None = None,
     session: Any = None,
-    timeout: float = 20.0,
+    timeout: float = 35.0,
 ) -> BotAPIHTTPTransport:
     """Create an explicitly requested transport using its dedicated secret."""
     if platform_id not in _PROVIDER_CONFIG:
@@ -104,3 +104,31 @@ def create_bot_api_transport(
 def bot_api_success(response: Any) -> bool:
     """Telegram/Bale success predicate; malformed responses fail closed."""
     return isinstance(response, Mapping) and response.get("ok") is True
+
+
+def create_registered_bot_api_adapter(
+    registry: Any,
+    platform_id: str,
+    *,
+    environ: Mapping[str, str] | None = None,
+    session: Any = None,
+    timeout: float = 35.0,
+):
+    """Create one explicitly requested Telegram/Bale adapter via the registry.
+
+    This helper does not start polling. A caller must separately wire a
+    platform-scoped worker and enable it after credentials and integration
+    checks are complete.
+    """
+    transport = create_bot_api_transport(
+        platform_id,
+        environ=environ,
+        session=session,
+        timeout=timeout,
+    )
+    return registry.create(
+        platform_id,
+        request=transport,
+        is_success=bot_api_success,
+        timeout=25,
+    )

@@ -78,7 +78,7 @@ class NeptonPlatformCoreTests(unittest.TestCase):
         buttons = allowed["response_plan"][0]["reply_markup"]["keyboard"]
         self.assertEqual(buttons, [
             [{"text": "📊 وضعیت پلتفرم"}],
-            [{"text": "❌ بستن پنل"}],
+            [{"text": "❔ راهنمای مدیریت"}],
         ])
         self.assertNotIn("متن پیام کاربران", allowed["response_plan"][0]["text"])
 

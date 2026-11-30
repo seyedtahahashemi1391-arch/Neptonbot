@@ -105,9 +105,22 @@ class NeptonPlatformCore:
         if command in {"/admin", "/deadletters", "/deadletter_retry"}:
             if admin_chat_id is None or chat_id != str(admin_chat_id):
                 message = "این دستور فقط برای مدیر همین پلتفرم فعال است."
+                base["response_plan"] = [self._part(chat_id, message)]
             else:
-                message = "🛠 پنل مدیریت نپتون\nوضعیت: فعال\nگفت‌وگوها و محتوای پیام کاربران در این پنل نمایش داده نمی‌شود."
-            base["response_plan"] = [self._part(chat_id, message)]
+                message = (
+                    "🛠 پنل مدیریت نپتون\\n"
+                    "از دکمه‌های زیر برای مشاهدهٔ وضعیت عملیاتی استفاده کن.\\n"
+                    "محتوای گفت‌وگوها و پیام‌های کاربران در این پنل نمایش داده نمی‌شود."
+                )
+                markup = {
+                    "keyboard": [
+                        [{"text": "📊 وضعیت پلتفرم"}],
+                        [{"text": "❌ بستن پنل"}],
+                    ],
+                    "resize_keyboard": True,
+                    "one_time_keyboard": False,
+                }
+                base["response_plan"] = [self._part(chat_id, message, markup)]
             return base
 
         if self.command_handler is not None:

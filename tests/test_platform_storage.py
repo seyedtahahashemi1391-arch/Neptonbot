@@ -115,6 +115,8 @@ class PlatformStorageTests(unittest.TestCase):
         self.assertIsNone(get_platform_admin_chat_id(self.db, "telegram"))
         self.assertTrue(set_platform_admin_chat_id(self.db, "telegram", "telegram-admin"))
         self.assertEqual(get_platform_admin_chat_id(self.db, "telegram"), "telegram-admin")
+        initialize_platform_storage(self.db)
+        self.assertEqual(get_platform_admin_chat_id(self.db, "telegram"), "telegram-admin")
         self.assertEqual(get_platform_admin_chat_id(self.db, "soroush"), "soroush-admin")
         self.assertTrue(set_platform_admin_chat_id(self.db, "telegram", None))
         self.assertIsNone(get_platform_admin_chat_id(self.db, "telegram"))

@@ -3730,6 +3730,35 @@ def make_platform_plan_builder(platform_id):
                 return get_live_weather("هواشناسی " + query)
             except (TransientAPIError, UserVisibleError):
                 return "سرویس هواشناسی فعلاً در دسترس نیست؛ پیش‌بینی حدسی ارائه نمی‌شود."
+        if stripped in {"📊 وضعیت پلتفرم", "❌ بستن پنل"}:
+            with db_connect() as db:
+                storage = PlatformInboxStorage(db)
+                configured_admin = storage.get_admin_chat_id(context)
+                if configured_admin is None or str(chat_id) != str(configured_admin):
+                    return "این کنترل فقط برای مدیر همین پلتفرم فعال است."
+                if stripped == "❌ بستن پنل":
+                    return "پنل مدیریت بسته شد."
+                pending = db.execute(
+                    "SELECT COUNT(*) AS n FROM platform_message_queue WHERE platform_id=? AND status='pending'",
+                    (platform_id,),
+                ).fetchone()["n"]
+                processing = db.execute(
+                    "SELECT COUNT(*) AS n FROM platform_message_queue WHERE platform_id=? AND status='processing'",
+                    (platform_id,),
+                ).fetchone()["n"]
+                dead = db.execute(
+                    "SELECT COUNT(*) AS n FROM platform_dead_letters WHERE platform_id=? AND status='open'",
+                    (platform_id,),
+                ).fetchone()["n"]
+                uncertain = db.execute(
+                    "SELECT COUNT(*) AS n FROM platform_delivery_outbox WHERE platform_id=? AND status='uncertain'",
+                    (platform_id,),
+                ).fetchone()["n"]
+            return (
+                f"📊 وضعیت {platform_id}\\n"
+                f"در انتظار: {pending} | در حال پردازش: {processing}\\n"
+                f"پیام‌های نیازمند بررسی: {dead} | ارسال نامشخص: {uncertain}"
+            )
         return None
 
     def platform_ai_responder(text, history, reply_context):

@@ -74,8 +74,9 @@ class PlatformRuntimeManager:
 
     def start(self) -> bool:
         with self._lock:
-            if self._started or any(thread.is_alive() for thread in self._threads):
+            if any(thread.is_alive() for thread in self._threads):
                 return False
+            self._started = False
             self._threads = []
             self._pollers = {}
             self._errors = {}
@@ -170,7 +171,7 @@ class PlatformRuntimeManager:
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
             return {
-                "started": self._started,
+                "started": self._started and any(thread.is_alive() for thread in self._threads),
                 "stopping": self._stop.is_set(),
                 "platforms": sorted(self.platforms),
                 "threads_alive": sum(thread.is_alive() for thread in self._threads),

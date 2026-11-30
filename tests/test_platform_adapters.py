@@ -29,9 +29,9 @@ class SoroushPlusAdapterTests(unittest.TestCase):
         adapter, transport = self.make_adapter([{
             "ok": True,
             "result": [
-                {"update_id": 41, "message": {"chat": {"id": 9001}, "text": "سلام"}},
-                {"update_id": 42, "message": {"chat_id": 9002, "body": "درود"}},
-                {"update_id": 43, "message": {"chat": {"id": 9003}}},
+                {"update_id": 41, "message": {"chat": {"id": 9001, "type": "private"}, "text": "سلام"}},
+                {"update_id": 42, "message": {"chat_id": 9002, "chat_type": "private", "body": "درود"}},
+                {"update_id": 43, "message": {"chat": {"id": 9003, "type": "private"}}},
             ],
         }])
 
@@ -57,9 +57,27 @@ class SoroushPlusAdapterTests(unittest.TestCase):
         self.assertEqual([message.chat_id for message in batch.messages], ["p1"])
         self.assertEqual(batch.next_offset, 4)
 
+    def test_soroush_adapter_fails_closed_for_unclassified_and_channel_updates(self):
+        adapter, _ = self.make_adapter([{
+            "ok": True,
+            "result": [
+                {"update_id": 1, "message": {"chat": {"id": "unknown"}, "text": "ignore"}},
+                {"update_id": 2, "message": {"chat_id": "unknown-2", "text": "ignore"}},
+                {"update_id": 3, "channel_post": {"chat": {"id": "channel-1", "type": "channel"}, "text": "ignore"}},
+                {"update_id": 4, "message": {"chat": {"id": "private-1", "type": "private"}, "text": "keep"}},
+                {"update_id": 5, "message": {"chat_id": "private-2", "chat_type": "private", "text": "keep-fallback"}},
+            ],
+        }])
+        batch = adapter.fetch_updates()
+        self.assertEqual(
+            [(message.chat_id, message.text) for message in batch.messages],
+            [("private-1", "keep"), ("private-2", "keep-fallback")],
+        )
+        self.assertEqual(batch.next_offset, 6)
+
     def test_fetch_updates_accepts_nested_provider_envelope(self):
         adapter, _ = self.make_adapter([{"ok": True, "data": {"updates": [
-            {"updateId": "7", "new_message": {"chat_id": 12, "message_text": "hello"}}
+            {"updateId": "7", "new_message": {"chat_id": 12, "chat_type": "private", "message_text": "hello"}}
         ]}}])
 
         batch = adapter.fetch_updates()

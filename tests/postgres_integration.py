@@ -389,6 +389,65 @@ class PostgreSQLIntegrationTests(unittest.TestCase):
 
 
 
+    def test_platform_worker_outbox_lifecycle_on_postgres(self):
+        from platform_worker import PlatformWorker
+        from runtime_storage import PlatformInboxStorage, PlatformRuntimeContext
+
+        platform_id = f"pgworker{self.suffix[:8]}"
+        chat_id = self._chat_id("platform-worker")
+        queue_id = f"worker-{self.suffix}"
+        context = PlatformRuntimeContext(platform_id)
+
+        class DeliveryAdapter:
+            def __init__(self):
+                self.platform_id = platform_id
+                self.sent = []
+
+            def send_message(self, target_chat, text, reply_markup=None):
+                self.sent.append((target_chat, text, reply_markup))
+                return True
+
+        adapter = DeliveryAdapter()
+        with bot.db_connect() as db:
+            db.execute("""
+                INSERT INTO platform_message_queue(
+                    platform_id, platform_queue_id, update_id, platform_chat_id,
+                    message_text, queued_at, status, retry_at
+                ) VALUES(?, ?, ?, ?, ?, ?, 'pending', 0)
+            """, (platform_id, queue_id, queue_id, chat_id, "question", time.time()))
+            db.commit()
+            worker = PlatformWorker(
+                context=context,
+                adapter=adapter,
+                storage=PlatformInboxStorage(db),
+                worker_id=f"worker-{self.suffix}",
+                plan_builder=lambda item, history: {
+                    "response_plan": [{"chat_id": item["platform_chat_id"], "text": "answer"}],
+                    "history_user": item["message_text"],
+                    "history_assistant": "answer",
+                },
+            )
+            self.assertEqual(worker.process_once(), "sent")
+            self.assertEqual(adapter.sent, [(chat_id, "answer", None)])
+            self.assertEqual(db.execute("""
+                SELECT COUNT(*) AS n FROM platform_message_queue
+                WHERE platform_id = ? AND platform_queue_id = ?
+            """, (platform_id, queue_id)).fetchone()["n"], 0)
+            self.assertEqual(db.execute("""
+                SELECT status FROM platform_delivery_outbox
+                WHERE platform_id = ? AND platform_queue_id = ? AND response_index = 0
+            """, (platform_id, queue_id)).fetchone()["status"], "sent")
+            history = db.execute("""
+                SELECT role, content FROM platform_conversation_history
+                WHERE platform_id = ? AND platform_chat_id = ?
+                ORDER BY created_at, entry_id
+            """, (platform_id, chat_id)).fetchall()
+            self.assertEqual([(row["role"], row["content"]) for row in history],
+                             [("user", "question"), ("assistant", "answer")])
+            db.execute("DELETE FROM platform_delivery_outbox WHERE platform_id = ?", (platform_id,))
+            db.execute("DELETE FROM platform_conversation_history WHERE platform_id = ?", (platform_id,))
+            db.commit()
+
     def test_platform_inbox_batch_enqueues_messages_on_postgres(self):
         from platform_storage import get_platform_cursor, initialize_platform_delivery_storage, persist_platform_inbox_batch
 

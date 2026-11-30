@@ -2,31 +2,42 @@
 
 ## Current safety boundary
 
-The production runtime remains Soroush-only. The Registry and HTTP transport
-helpers are opt-in factories: importing them or constructing the registry does
-not send requests, register commands, poll updates, or start workers.
+The production runtime remains Soroush-only unless the explicit
+`NEPTON_MULTI_PLATFORM_ENABLED=1` activation flag is set. The feature branch
+contains a supervised opt-in Telegram/Bale runtime, but it is not enabled by
+default. Importing modules or constructing the registry does not send requests,
+register commands, poll updates, or start workers.
 
-Do not set Telegram/Bale credentials in production until a platform-scoped
-poller, queue worker, delivery path, and end-to-end tests have been reviewed.
-The existing platform storage primitives are additive shadow infrastructure;
-they are not yet the authoritative runtime path for these platforms.
+Do not enable the activation flag until a controlled rollout is approved.
+Platform-scoped inbox, history, feedback, admin identity, queue and outbox
+storage are used by the opt-in workers. Soroush continues using its established
+legacy runtime path; no Soroush cutover is performed by this branch.
 
 ## Telegram and Bale transport configuration
 
-The isolated feature branch now includes an opt-in `PlatformPoller`, an
-outbox-aware `PlatformWorker`, and exclusive per-platform runtime lease
-primitives. The poller persists normalized inbox messages and provider cursors
-atomically. The worker claims platform-scoped queue items, persists response
-plans and outbox receipts, advances only after a confirmed send, commits
-platform-scoped history/feedback, and quarantines ambiguous delivery outcomes.
-Neither component is imported by the production bot or starts a thread. A
-service supervisor and the platform-aware Nepton core callback are still needed
-before they can be run as a complete bot runtime.
+The feature branch includes a `PlatformPoller`, outbox-aware
+`PlatformWorker`, exclusive per-platform runtime leases, a supervised
+`PlatformRuntimeManager`, and a provider-neutral `NeptonPlatformCore`.
+The core consumes only the history passed by the platform worker and obtains
+admin/feedback state using the same platform ID. The bot bridge reuses the
+existing Nepton AI, fixed answers, creator answer, and supported command
+services without querying Soroush conversation history for Telegram/Bale.
+The supervisor owns poller/worker loops, bounded backoff, stop/join behavior,
+and polling-lease release. The opt-in startup path registers provider commands
+and starts only providers with configured tokens.
 
 The explicit transport factory reads only these environment variables:
 
-- Telegram: `TELEGRAM_BOT_TOKEN`
-- Bale: `BALE_BOT_TOKEN`
+- Telegram token: `TELEGRAM_BOT_TOKEN`
+- Bale token: `BALE_BOT_TOKEN`
+- Telegram private admin chat ID: `TELEGRAM_ADMIN_CHAT_ID`
+- Bale private admin chat ID: `BALE_ADMIN_CHAT_ID`
+- Activation switch: `NEPTON_MULTI_PLATFORM_ENABLED=1`
+
+Leave the activation switch unset (or set to `0`) to keep production
+Soroush-only. Admin chat IDs must be configured out-of-band; there is no
+first-user-wins admin claiming mechanism. If no admin ID is configured for a
+platform, its admin-only commands and feedback forwarding remain unavailable.
 
 Tokens must be configured as encrypted environment secrets in the hosting
 provider. Never commit tokens, put them in source files, include them in logs,
@@ -46,18 +57,23 @@ PYTHONPATH=. python tests/postgres_integration.py
 
 ## Remaining before activation
 
-1. Build a platform-aware core context so history, feedback, admin identity,
-   deduplication, and queue keys include the platform ID.
-2. Connect normalized inbound updates to the platform inbox transaction and
-   opaque provider cursor without advancing the cursor before commit.
-3. Add a supervised platform runtime lifecycle that owns poller and worker
-   loops, shutdown, heartbeats, and bounded backoff.
-4. Connect the worker's plan-builder callback to the shared Nepton AI/command
-   core with platform-scoped identity, admin, history, and feedback context.
-5. Audit shadow/legacy state, run full unit and PostgreSQL CI, and perform
-   controlled end-to-end tests with real provider credentials.
-6. Only then enable one provider at a time, in the agreed order: Soroush,
-   Bale and Telegram, then Rubika.
+1. Confirm all current GitHub Actions Unit Tests and PostgreSQL Integration
+   jobs are green on the latest feature-branch commit.
+2. Run provider-backed end-to-end tests with private test chats and real
+   Telegram/Bale credentials; verify inbound polling, reply delivery, admin
+   feedback, reset, restart recovery, and duplicate suppression.
+3. Validate provider-specific command-menu and reply-markup compatibility
+   against live Telegram and Bale bots.
+4. Implement and verify the authenticated Rubika transport against authoritative
+   API documentation; do not reuse the Telegram/Bale transport.
+5. Perform controlled activation one provider at a time, in the agreed order:
+   Soroush, Bale and Telegram, then Rubika. Merge/deploy only after explicit
+   approval.
+
+The platform core currently supports start/help, reset, admin-only status,
+feedback/cancel, creator/fixed answers, AI replies with platform-scoped history,
+and live search/weather/market commands. The weather interaction is currently
+single-command (`/weather CITY`) rather than the old multi-turn city prompt.
 
 Rubika uses a different API contract and requires its own authenticated
 transport and provider-specific tests. It must not be enabled by reusing the

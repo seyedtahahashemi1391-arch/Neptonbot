@@ -80,7 +80,7 @@ class NeptonPlatformCoreTests(unittest.TestCase):
             [{"text": "📊 وضعیت پلتفرم"}],
             [{"text": "❌ بستن پنل"}],
         ])
-        self.assertNotIn("گفت‌وگوها", allowed["response_plan"][0]["text"])
+        self.assertNotIn("متن پیام کاربران", allowed["response_plan"][0]["text"])
 
     def test_creator_and_fixed_answers_keep_required_wording(self):
         creator = self.core.build(self.item("سازنده‌ات کیه؟"), [], admin_chat_id=None, feedback_pending=False)

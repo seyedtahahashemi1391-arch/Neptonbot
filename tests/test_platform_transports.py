@@ -6,6 +6,10 @@ from platform_transports import (
     bot_api_success,
     create_bot_api_transport,
     create_registered_bot_api_adapter,
+    RubikaHTTPTransport,
+    create_rubika_transport,
+    create_registered_rubika_adapter,
+    rubika_api_success,
 )
 
 
@@ -97,6 +101,56 @@ class PlatformTransportTests(unittest.TestCase):
             transport("getUpdates", {})
         self.assertNotIn("top-secret", str(caught.exception))
         self.assertNotIn("sensitive token text", str(caught.exception))
+
+    def test_rubika_transport_uses_v3_endpoint_and_provider_token(self):
+        session = FakeSession(FakeResponse({"status": "OK", "data": {"updates": []}}))
+        transport = create_rubika_transport(
+            environ={"RUBIKA_BOT_TOKEN": "rubika-secret"},
+            session=session,
+        )
+        result = transport("getUpdates", {"limit": 100})
+        self.assertTrue(rubika_api_success(result))
+        self.assertEqual(
+            session.calls,
+            [(
+                "https://botapi.rubika.ir/v3/rubika-secret/getUpdates",
+                {"limit": 100},
+                25.0,
+            )],
+        )
+
+    def test_rubika_transport_requires_its_own_secret_and_never_leaks_it(self):
+        with self.assertRaisesRegex(AdapterError, "RUBIKA_BOT_TOKEN"):
+            create_rubika_transport(environ={})
+        import requests
+        session = FakeSession(error=requests.Timeout("rubika-secret"))
+        transport = RubikaHTTPTransport("rubika-secret", session=session)
+        with self.assertRaises(AdapterError) as caught:
+            transport("getUpdates", {})
+        self.assertNotIn("rubika-secret", str(caught.exception))
+
+    def test_rubika_transport_rejects_non_https_and_non_json(self):
+        with self.assertRaises(ValueError):
+            RubikaHTTPTransport("token", base_url="http://not-secure")
+        class BadResponse:
+            def json(self):
+                raise ValueError("not-json")
+        transport = RubikaHTTPTransport(
+            "token", session=FakeSession(response=BadResponse())
+        )
+        with self.assertRaisesRegex(AdapterError, "non-JSON"):
+            transport("getUpdates", {})
+
+    def test_registered_rubika_adapter_factory_is_inert_until_called(self):
+        from platform_registry import build_default_registry
+        session = FakeSession(FakeResponse({"status": "OK"}))
+        adapter = create_registered_rubika_adapter(
+            build_default_registry(),
+            environ={"RUBIKA_BOT_TOKEN": "rubika-secret"},
+            session=session,
+        )
+        self.assertEqual(adapter.platform_id, "rubika")
+        self.assertEqual(session.calls, [])
 
     def test_registered_adapter_factory_requires_explicit_platform_and_secret(self):
         from platform_registry import build_default_registry

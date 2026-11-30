@@ -371,7 +371,11 @@ class RubikaAdapter:
         if not self._is_success(response):
             return False
         message_id = self._data(response).get("message_id")
-        return isinstance(message_id, str) and bool(message_id)
+        return (
+            isinstance(message_id, (str, int))
+            and not isinstance(message_id, bool)
+            and bool(str(message_id))
+        )
 
     def register_commands(self, commands: Sequence[Mapping[str, str]]) -> bool:
         response = self._request("setCommands", {"bot_commands": [dict(item) for item in commands]})

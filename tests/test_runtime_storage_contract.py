@@ -181,6 +181,11 @@ class PlatformInboxAdapterTests(unittest.TestCase):
             )
         """)
         self.db.execute("""
+            CREATE TABLE platform_admin_identity (
+                platform_id TEXT PRIMARY KEY, platform_chat_id TEXT NOT NULL
+            )
+        """)
+        self.db.execute("""
             CREATE TABLE platform_message_queue (
                 platform_id TEXT NOT NULL, platform_queue_id TEXT NOT NULL,
                 update_id TEXT, platform_chat_id TEXT NOT NULL DEFAULT 'chat',

@@ -1815,15 +1815,23 @@ def _start_platform_runtime():
         {"command": "cancel", "description": "لغو"},
         {"command": "admin", "description": "پنل مدیریت"},
         {"command": "reset", "description": "پاک کردن حافظه"},
+        {"command": "market", "description": "قیمت بازار"},
+        {"command": "weather", "description": "هواشناسی شهر"},
+        {"command": "search", "description": "جست‌وجوی وب"},
     ]
     for platform_id, token_name, admin_name in (
         ("telegram", "TELEGRAM_BOT_TOKEN", "TELEGRAM_ADMIN_CHAT_ID"),
         ("bale", "BALE_BOT_TOKEN", "BALE_ADMIN_CHAT_ID"),
+        ("rubika", "RUBIKA_BOT_TOKEN", "RUBIKA_ADMIN_CHAT_ID"),
     ):
         if not os.getenv(token_name, "").strip():
             continue
         try:
-            adapter = create_registered_bot_api_adapter(registry, platform_id)
+            if platform_id == "rubika":
+                from platform_transports import create_registered_rubika_adapter
+                adapter = create_registered_rubika_adapter(registry)
+            else:
+                adapter = create_registered_bot_api_adapter(registry, platform_id)
             try:
                 if not adapter.register_commands(commands):
                     logger.warning("Provider command registration was not confirmed platform=%s", platform_id)
@@ -1838,6 +1846,8 @@ def _start_platform_runtime():
             }
             configured_admin = os.getenv(admin_name, "").strip()
             if configured_admin:
+                if platform_id == "rubika" and not configured_admin.startswith("b0"):
+                    raise ValueError("RUBIKA_ADMIN_CHAT_ID must be a private b0 chat identifier")
                 context = PlatformRuntimeContext(platform_id)
                 with db_connect() as db:
                     PlatformInboxStorage(db).set_admin_chat_id(context, configured_admin)
@@ -1850,7 +1860,7 @@ def _start_platform_runtime():
 
     if not configured:
         logger.warning(
-            "Multi-platform runtime requested but no valid Telegram/Bale credentials are configured"
+            "Multi-platform runtime requested but no valid Telegram/Bale/Rubika credentials are configured"
         )
         return False
 

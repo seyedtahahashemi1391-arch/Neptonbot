@@ -13,6 +13,12 @@ they are not yet the authoritative runtime path for these platforms.
 
 ## Telegram and Bale transport configuration
 
+The isolated feature branch now also includes an opt-in `PlatformPoller` and
+exclusive per-platform runtime lease primitives. They persist normalized inbox
+messages and the provider cursor atomically, and refuse to commit after losing
+the lease. They are not imported by the production bot and do not start a
+polling thread.
+
 The explicit transport factory reads only these environment variables:
 
 - Telegram: `TELEGRAM_BOT_TOKEN`

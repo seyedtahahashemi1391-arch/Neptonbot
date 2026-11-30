@@ -63,6 +63,7 @@ if AI_MODE not in {"auto", "cloudflare", "rules"}:
 AI_CIRCUIT_FAILURE_THRESHOLD = _env_int("NEPTON_AI_CIRCUIT_FAILURES", 3, 1, 10)
 AI_CIRCUIT_COOLDOWN = _env_int("NEPTON_AI_CIRCUIT_COOLDOWN", 60, 15, 600)
 VERSION = "3.3.24"
+MULTI_PLATFORM_ENABLED = os.getenv("NEPTON_MULTI_PLATFORM_ENABLED", "0").strip().lower() in {"1", "true", "yes", "on"}
 ADMIN_CHAT_ID = os.getenv("NEPTON_ADMIN_CHAT_ID", "").strip()
 
 SOROUSH_API = f"https://api.splus.ir/bot{BOT_TOKEN}"
@@ -1791,6 +1792,69 @@ _poll_health_lock = threading.Lock()
 _last_poll_success_at = None
 _last_poll_error_at = None
 _last_poll_error_type = None
+_platform_runtime_manager = None
+
+
+def _start_platform_runtime():
+    global _platform_runtime_manager
+    if not MULTI_PLATFORM_ENABLED:
+        logger.info("Multi-platform runtime disabled; Soroush remains the only active provider")
+        return False
+
+    from platform_registry import build_default_registry
+    from platform_runtime import PlatformRuntimeManager
+    from platform_transports import create_registered_bot_api_adapter
+
+    registry = build_default_registry()
+    configured = {}
+    for platform_id, token_name in (
+        ("telegram", "TELEGRAM_BOT_TOKEN"),
+        ("bale", "BALE_BOT_TOKEN"),
+    ):
+        if not os.getenv(token_name, "").strip():
+            continue
+        try:
+            adapter = create_registered_bot_api_adapter(registry, platform_id)
+            configured[platform_id] = {
+                "adapter": adapter,
+                "plan_builder": make_platform_plan_builder(platform_id),
+            }
+        except Exception as exc:
+            logger.error(
+                "Multi-platform adapter configuration skipped platform=%s error_type=%s",
+                platform_id, type(exc).__name__,
+            )
+
+    if not configured:
+        logger.warning(
+            "Multi-platform runtime requested but no valid Telegram/Bale credentials are configured"
+        )
+        return False
+
+    manager = PlatformRuntimeManager(
+        platforms=configured,
+        db_factory=db_connect,
+        worker_count=1,
+    )
+    manager.start()
+    _platform_runtime_manager = manager
+    logger.info(
+        "Multi-platform runtime started platforms=%s",
+        ",".join(sorted(configured)),
+    )
+    return True
+
+
+def _stop_platform_runtime():
+    global _platform_runtime_manager
+    manager = _platform_runtime_manager
+    _platform_runtime_manager = None
+    if manager is not None:
+        snapshot = manager.stop(timeout=8.0)
+        logger.info(
+            "Multi-platform runtime stopped alive_threads=%s",
+            snapshot.get("threads_alive"),
+        )
 
 
 def _record_poll_success():
@@ -4074,6 +4138,7 @@ def start_runtime_services():
 
         try:
             init_database()
+            _start_platform_runtime()
             db_recover_interrupted_jobs()
             load_persistent_runtime_state()
             register_bot_commands()
@@ -4111,6 +4176,7 @@ def start_runtime_services():
 def shutdown_runtime():
     global _runtime_active
     _polling_stop.set()
+    _stop_platform_runtime()
     _queue_wakeup.set()
     current = threading.current_thread()
     with _service_lock:

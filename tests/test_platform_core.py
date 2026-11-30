@@ -11,6 +11,7 @@ class NeptonPlatformCoreTests(unittest.TestCase):
             is_creator_question=lambda text: "سازنده" in text,
             creator_answer="من توسط نپتون ساخته شدم.",
             fixed_answer=lambda text: "پاسخ ثابت" if text == "سؤال ثابت" else None,
+            command_handler=lambda text, chat: "نتیجهٔ جست‌وجو" if text.startswith("/search ") else None,
             start_message="شروع",
             help_message="راهنما",
         )
@@ -25,6 +26,13 @@ class NeptonPlatformCoreTests(unittest.TestCase):
         self.assertEqual(result["history_user"], "سؤال جدید")
         self.assertEqual(result["history_assistant"], "پاسخ مدل")
         self.assertEqual(result["response_plan"][0]["chat_id"], "user-1")
+
+    def test_live_command_handler_is_used_before_general_ai(self):
+        result = self.core.build(
+            self.item("/search فناوری"), [], admin_chat_id=None, feedback_pending=False
+        )
+        self.assertEqual(result["response_plan"][0]["text"], "نتیجهٔ جست‌وجو")
+        self.assertEqual(self.ai_calls, [])
 
     def test_start_and_help_commands(self):
         start = self.core.build(self.item("/start"), [], admin_chat_id=None, feedback_pending=False)

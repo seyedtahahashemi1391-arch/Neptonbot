@@ -104,7 +104,6 @@ class PlatformPollerTests(unittest.TestCase):
                 "history_user": item["message_text"],
                 "history_assistant": "hello back",
             },
-            clock=lambda: 100.0,
         )
         self.assertEqual(worker.process_once(), "sent")
         self.assertEqual(adapter.sent, [("private-chat", "hello back", None)])
@@ -135,7 +134,6 @@ class PlatformPollerTests(unittest.TestCase):
             plan_builder=lambda item, history: {
                 "response_plan": [{"chat_id": item["platform_chat_id"], "text": "reply"}]
             },
-            clock=lambda: 200.0,
         )
         self.assertEqual(worker.process_once(), "uncertain")
         receipt = self.db.execute("""

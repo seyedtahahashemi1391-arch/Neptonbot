@@ -1,5 +1,32 @@
 # Phase 22B platform integration notes
 
+## Production verification checkpoint — 2026-11-30
+
+This section records the independently checked repository and Render state.
+It is an operational snapshot, not an activation approval.
+
+- Production branch: `main`
+- Production commit: `1aff33faad301f80e4bfc3cc7be5e2be8cfa69fc`
+- Production application version: `3.3.24`
+- Render service: `Neptonbot` (`srv-dbq4l0bl550s739icnog`)
+- Latest Render deploy: `dep-dc6l0errjlhs73a63n4g`, status `live`
+- Latest production GitHub Actions run: `46400615402`; Unit Tests and PostgreSQL Integration both succeeded.
+- Render runtime logs after the 2026-11-30 10:31 UTC deployment show PostgreSQL initialization, three queue workers started, Soroush polling started, and no error-level entries in the queried post-deploy window.
+- Render currently has no configured HTTP health-check path, although the application exposes `GET /health`.
+- The selected Render workspace returned no Render-managed PostgreSQL instances. The database is therefore not identified as a Render-managed database by this check; do not infer its provider from the application log alone.
+
+### Release and privacy gates
+
+- Production remains Soroush-only. The multi-platform feature is isolated in draft PR #57 and has not been merged or deployed.
+- PR #57 head at the time of this checkpoint: `66d83d9b995a869e83ce3a4d2e8b739ab123ca5c`; its latest CI run `46410044595` passed both Unit Tests and PostgreSQL Integration.
+- The Soroush production parser on `main` does not currently enforce private-chat-only filtering. The PR branch rejects explicitly identified group/channel messages, but the Soroush adapter still accepts unclassified legacy envelopes. This is not sufficient proof of strict PV-only behavior; verify the authoritative Soroush update schema and add fail-closed tests before calling the privacy gate complete.
+- Telegram and Bale adapters on the PR branch reject group, channel, and unclassified chats. Rubika accepts only private `b0` chat identifiers.
+- Historical Render error logs include database-cleanup failures, queue items moved to dead-letter storage, and at least one uncertain-delivery quarantine before the latest deploy. The post-deploy error query was empty, but current dead-letter counts and their causes still require a database-level audit.
+- Live provider-backed tests have not been completed. Do not add provider tokens to source control or chat. Configure them only as encrypted host secrets when a controlled provider test is approved.
+- The Rubika Bot API v3 transport remains provisional until its official request/response contract is independently verified and a real-token smoke test succeeds.
+
+No production environment variables, provider credentials, deployment settings, or live runtime code were changed by this checkpoint.
+
 ## Current safety boundary
 
 The production runtime remains Soroush-only unless the explicit

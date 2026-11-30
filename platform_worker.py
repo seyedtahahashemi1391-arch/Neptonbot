@@ -7,6 +7,7 @@ cutover while keeping provider delivery behind the adapter contract.
 from __future__ import annotations
 
 import json
+import math
 import time
 from typing import Any, Callable, Mapping
 
@@ -39,8 +40,13 @@ class PlatformWorker:
             raise ValueError("worker_id must contain 1..256 characters")
         if not callable(plan_builder):
             raise TypeError("plan_builder must be callable")
-        if retry_delay <= 0:
-            raise ValueError("retry_delay must be positive")
+        if (
+            isinstance(retry_delay, bool)
+            or not isinstance(retry_delay, (int, float))
+            or not math.isfinite(float(retry_delay))
+            or float(retry_delay) <= 0
+        ):
+            raise ValueError("retry_delay must be a positive finite number")
         self.context = context
         self.adapter = adapter
         self.storage = storage
@@ -64,8 +70,16 @@ class PlatformWorker:
             if not isinstance(result, Mapping):
                 raise PlatformWorkerError("plan_builder must return a mapping")
             plan = result.get("response_plan")
-            if not isinstance(plan, (list, tuple)):
+            if isinstance(plan, (str, bytes)) or not isinstance(plan, (list, tuple)):
                 raise PlatformWorkerError("response_plan must be a sequence")
+            for part in plan:
+                if not isinstance(part, Mapping):
+                    raise PlatformWorkerError("each response plan part must be a mapping")
+                target_chat = part.get("chat_id")
+                if isinstance(target_chat, bool) or str(target_chat) != chat_id:
+                    raise PlatformWorkerError(
+                        "private-chat worker may only deliver to the originating chat"
+                    )
             lease_until = float(self.clock()) + PLATFORM_WORKER_LEASE_SECONDS
             saved = self.storage.persist_response_plan(
                 self.context,
@@ -102,6 +116,10 @@ class PlatformWorker:
             )
             if receipt is None:
                 raise PlatformWorkerError("response plan has no matching outbox receipt")
+            if str(receipt.get("platform_chat_id")) != chat_id:
+                raise PlatformWorkerError(
+                    "outbox recipient does not match the originating private chat"
+                )
             status = receipt.get("status")
             if status == "sent":
                 if not self.storage.advance_response(

@@ -48,6 +48,7 @@ class PostgreSQLIntegrationTests(unittest.TestCase):
                 "platform_conversation_history",
                 "platform_feedback_pending",
                 "platform_polling_state",
+                "platform_runtime_leases",
                 "bot_state",
             ):
                 db.execute(f"DELETE FROM {table}")
@@ -791,6 +792,43 @@ class PostgreSQLIntegrationTests(unittest.TestCase):
                 DELETE FROM platform_message_queue WHERE platform_id = ?
             """, (platform_id,))
 
+
+
+    def test_platform_runtime_lease_is_exclusive_and_owner_scoped_on_postgres(self):
+        from platform_storage import (
+            acquire_platform_runtime_lease,
+            renew_platform_runtime_lease,
+            release_platform_runtime_lease,
+        )
+
+        platform_id = f"runtime{self.suffix[:6]}"
+        now = time.time()
+        with bot.db_connect() as db:
+            self.assertTrue(acquire_platform_runtime_lease(
+                db, platform_id, "runtime-owner-a", now, 60.0
+            ))
+            self.assertFalse(acquire_platform_runtime_lease(
+                db, platform_id, "runtime-owner-b", now + 1, 60.0
+            ))
+            self.assertFalse(renew_platform_runtime_lease(
+                db, platform_id, "runtime-owner-b", now + 2, 60.0
+            ))
+            self.assertTrue(renew_platform_runtime_lease(
+                db, platform_id, "runtime-owner-a", now + 2, 60.0
+            ))
+            self.assertFalse(release_platform_runtime_lease(
+                db, platform_id, "runtime-owner-b", now + 3
+            ))
+            self.assertTrue(release_platform_runtime_lease(
+                db, platform_id, "runtime-owner-a", now + 3
+            ))
+            self.assertTrue(acquire_platform_runtime_lease(
+                db, platform_id, "runtime-owner-b", now + 4, 60.0
+            ))
+            db.execute(
+                "DELETE FROM platform_runtime_leases WHERE platform_id = ?",
+                (platform_id,),
+            )
 
     def test_platform_claim_renewal_adapter_on_postgres(self):
         from runtime_storage import PlatformInboxStorage, PlatformRuntimeContext

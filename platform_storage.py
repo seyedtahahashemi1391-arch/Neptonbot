@@ -91,6 +91,22 @@ def initialize_platform_storage(db: Any) -> None:
         )
     """)
 
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS platform_admin_identity (
+            platform_id TEXT PRIMARY KEY,
+            platform_chat_id TEXT NOT NULL
+        )
+    """)
+
+    db.execute("""
+        INSERT INTO platform_admin_identity(platform_id, platform_chat_id)
+        SELECT 'soroush', value
+        FROM bot_state
+        WHERE key = 'admin_chat_id' AND value IS NOT NULL AND value <> ''
+        ON CONFLICT(platform_id) DO UPDATE SET
+            platform_chat_id = excluded.platform_chat_id
+    """)
+
     # Preserve the Soroush cursor exactly as text: other providers may use
     # opaque cursors that must never be parsed or incremented.
     db.execute("""
@@ -248,6 +264,49 @@ def mark_platform_update_processed(
         ON CONFLICT(platform_id, update_id) DO NOTHING
     """, (platform_id, normalized_id, float(processed_at)))
     return result.rowcount > 0
+
+
+def get_platform_admin_chat_id(db: Any, platform_id: str) -> str | None:
+    platform_id = _platform_id(platform_id)
+    row = db.execute("""
+        SELECT platform_chat_id FROM platform_admin_identity
+        WHERE platform_id = ?
+    """, (platform_id,)).fetchone()
+    return str(row["platform_chat_id"]) if row is not None else None
+
+
+def set_platform_admin_chat_id(
+    db: Any, platform_id: str, chat_id: str | int | None
+) -> bool:
+    platform_id = _platform_id(platform_id)
+    if chat_id is None:
+        if _has_open_transaction(db):
+            return db.execute(
+                "DELETE FROM platform_admin_identity WHERE platform_id = ?",
+                (platform_id,),
+            ).rowcount > 0
+        with platform_transaction(db):
+            return db.execute(
+                "DELETE FROM platform_admin_identity WHERE platform_id = ?",
+                (platform_id,),
+            ).rowcount > 0
+    normalized_chat_id = _chat_id(chat_id)
+    if _has_open_transaction(db):
+        db.execute("""
+            INSERT INTO platform_admin_identity(platform_id, platform_chat_id)
+            VALUES(?, ?)
+            ON CONFLICT(platform_id) DO UPDATE SET
+                platform_chat_id = excluded.platform_chat_id
+        """, (platform_id, normalized_chat_id))
+    else:
+        with platform_transaction(db):
+            db.execute("""
+                INSERT INTO platform_admin_identity(platform_id, platform_chat_id)
+                VALUES(?, ?)
+                ON CONFLICT(platform_id) DO UPDATE SET
+                    platform_chat_id = excluded.platform_chat_id
+            """, (platform_id, normalized_chat_id))
+    return True
 
 
 def set_platform_feedback_pending(

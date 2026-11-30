@@ -44,6 +44,19 @@ class SoroushPlusAdapterTests(unittest.TestCase):
         self.assertEqual(batch.next_offset, 44)
         self.assertEqual(transport.calls, [("getUpdates", {"offset": 40})])
 
+    def test_soroush_adapter_drops_explicit_group_and_channel_updates(self):
+        adapter, _ = self.make_adapter([{
+            "ok": True,
+            "result": [
+                {"update_id": 1, "message": {"chat": {"id": "g1", "type": "group"}, "text": "ignore"}},
+                {"update_id": 2, "channel_post": {"chat": {"id": "c1", "type": "channel"}, "text": "ignore"}},
+                {"update_id": 3, "message": {"chat": {"id": "p1", "type": "private"}, "text": "keep"}},
+            ],
+        }])
+        batch = adapter.fetch_updates()
+        self.assertEqual([message.chat_id for message in batch.messages], ["p1"])
+        self.assertEqual(batch.next_offset, 4)
+
     def test_fetch_updates_accepts_nested_provider_envelope(self):
         adapter, _ = self.make_adapter([{"ok": True, "data": {"updates": [
             {"updateId": "7", "new_message": {"chat_id": 12, "message_text": "hello"}}

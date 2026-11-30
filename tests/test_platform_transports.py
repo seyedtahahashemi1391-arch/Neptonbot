@@ -5,6 +5,7 @@ from platform_transports import (
     BotAPIHTTPTransport,
     bot_api_success,
     create_bot_api_transport,
+    create_registered_bot_api_adapter,
 )
 
 
@@ -44,7 +45,7 @@ class PlatformTransportTests(unittest.TestCase):
             [(
                 "https://api.telegram.org/bot123:secret/sendMessage",
                 {"chat_id": "c1", "text": "hello"},
-                20.0,
+                35.0,
             )],
         )
 
@@ -96,6 +97,19 @@ class PlatformTransportTests(unittest.TestCase):
             transport("getUpdates", {})
         self.assertNotIn("top-secret", str(caught.exception))
         self.assertNotIn("sensitive token text", str(caught.exception))
+
+    def test_registered_adapter_factory_requires_explicit_platform_and_secret(self):
+        from platform_registry import build_default_registry
+
+        session = FakeSession()
+        adapter = create_registered_bot_api_adapter(
+            build_default_registry(),
+            "bale",
+            environ={"BALE_BOT_TOKEN": "bale-secret"},
+            session=session,
+        )
+        self.assertEqual(adapter.platform_id, "bale")
+        self.assertEqual(session.calls, [])
 
 
 if __name__ == "__main__":

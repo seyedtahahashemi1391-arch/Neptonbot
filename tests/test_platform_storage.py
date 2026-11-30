@@ -3,6 +3,7 @@ import unittest
 
 from platform_storage import (
     get_platform_cursor,
+    get_platform_admin_chat_id,
     acquire_platform_runtime_lease,
     renew_platform_runtime_lease,
     release_platform_runtime_lease,
@@ -12,6 +13,7 @@ from platform_storage import (
     persist_platform_inbox_batch,
     platform_chat_key,
     set_platform_cursor,
+    set_platform_admin_chat_id,
     set_platform_feedback_pending,
     initialize_platform_delivery_storage,
     audit_platform_delivery_storage,
@@ -103,6 +105,19 @@ class PlatformStorageTests(unittest.TestCase):
         self.assertEqual(history[0]["content"], "hello")
         self.assertTrue(is_platform_feedback_pending(self.db, "soroush", "42"))
 
+
+    def test_admin_identity_is_platform_scoped_and_legacy_soroush_is_backfilled(self):
+        self.db.execute(
+            "INSERT INTO bot_state(key, value) VALUES('admin_chat_id', 'soroush-admin')"
+        )
+        initialize_platform_storage(self.db)
+        self.assertEqual(get_platform_admin_chat_id(self.db, "soroush"), "soroush-admin")
+        self.assertIsNone(get_platform_admin_chat_id(self.db, "telegram"))
+        self.assertTrue(set_platform_admin_chat_id(self.db, "telegram", "telegram-admin"))
+        self.assertEqual(get_platform_admin_chat_id(self.db, "telegram"), "telegram-admin")
+        self.assertEqual(get_platform_admin_chat_id(self.db, "soroush"), "soroush-admin")
+        self.assertTrue(set_platform_admin_chat_id(self.db, "telegram", None))
+        self.assertIsNone(get_platform_admin_chat_id(self.db, "telegram"))
 
     def test_legacy_platform_inbox_mirror_is_atomic_and_preserves_queue_ids(self):
         initialize_platform_storage(self.db)

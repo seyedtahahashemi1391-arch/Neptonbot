@@ -7,6 +7,7 @@ and are never included in errors or logs.
 from __future__ import annotations
 
 import os
+import threading
 from typing import Any, Mapping
 from urllib.parse import quote
 
@@ -21,6 +22,23 @@ _PROVIDER_CONFIG = {
 }
 
 RUBIKA_API_BASE_URL = "https://botapi.rubika.ir/v3"
+
+
+class _SessionProvider:
+    """Use one requests session per runtime thread unless a test session is injected."""
+
+    def __init__(self, injected: Any = None) -> None:
+        self._injected = injected
+        self._local = threading.local()
+
+    def get(self):
+        if self._injected is not None:
+            return self._injected
+        session = getattr(self._local, "session", None)
+        if session is None:
+            session = requests.Session()
+            self._local.session = session
+        return session
 
 
 class BotAPIHTTPTransport:
@@ -44,7 +62,7 @@ class BotAPIHTTPTransport:
         self.platform_id = platform_id
         self._token = token.strip()
         self._base_url = base_url.rstrip("/")
-        self._session = session if session is not None else requests.Session()
+        self._sessions = _SessionProvider(session)
         self._timeout = float(timeout)
 
     def __call__(self, method: str, payload: Mapping[str, Any]) -> Any:
@@ -57,7 +75,7 @@ class BotAPIHTTPTransport:
         token = quote(self._token, safe=":")
         url = f"{self._base_url}/bot{token}/{method}"
         try:
-            response = self._session.post(
+            response = self._sessions.get().post(
                 url,
                 json=dict(payload),
                 timeout=self._timeout,

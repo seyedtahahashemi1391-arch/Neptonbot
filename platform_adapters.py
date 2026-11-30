@@ -319,3 +319,123 @@ class RubikaAdapter:
     def register_commands(self, commands: Sequence[Mapping[str, str]]) -> bool:
         response = self._request("setCommands", {"bot_commands": [dict(item) for item in commands]})
         return bool(self._is_success(response))
+
+class _TelegramCompatibleAdapter:
+    """Shared HTTP contract for Telegram Bot API-compatible providers."""
+
+    platform_id = ""
+    base_url = ""
+    capabilities = AdapterCapabilities(
+        supports_polling=True,
+        supports_commands=True,
+        supports_reply_markup=True,
+        supports_message_editing=False,
+    )
+
+    def __init__(self, request, is_success, limit=100, timeout=25):
+        if not callable(request) or not callable(is_success):
+            raise TypeError("request and is_success must be callable")
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 100:
+            raise ValueError("limit must be an integer between 1 and 100")
+        if isinstance(timeout, bool) or not isinstance(timeout, int) or not 0 <= timeout <= 50:
+            raise ValueError("timeout must be an integer between 0 and 50")
+        self._request = request
+        self._is_success = is_success
+        self._limit = limit
+        self._timeout = timeout
+
+    @staticmethod
+    def _normalize_update(update, platform_id):
+        message = update.get("message") or update.get("edited_message") or update.get("channel_post")
+        if not isinstance(message, Mapping):
+            return None
+        chat = message.get("chat")
+        chat_id = chat.get("id") if isinstance(chat, Mapping) else None
+        text = message.get("text")
+        if not isinstance(text, str) or not isinstance(chat_id, (str, int)) or not str(chat_id):
+            return None
+        return NormalizedMessage(
+            platform=platform_id,
+            update_id=update["update_id"],
+            chat_id=str(chat_id),
+            text=text,
+        )
+
+    def fetch_raw_updates(self, offset=None):
+        if offset is not None and (
+            isinstance(offset, bool) or not isinstance(offset, int) or offset < 0
+        ):
+            raise ValueError("offset must be a non-negative integer")
+        payload = {"limit": self._limit, "timeout": self._timeout}
+        if offset is not None:
+            payload["offset"] = offset
+        return self._request("getUpdates", payload)
+
+    def fetch_updates(self, offset=None):
+        response = self.fetch_raw_updates(offset)
+        if not self._is_success(response) or not isinstance(response, Mapping):
+            raise AdapterError(f"{self.platform_id} getUpdates did not return confirmed success")
+        updates = response.get("result")
+        if not isinstance(updates, list):
+            raise AdapterError("Provider getUpdates result must be a list")
+        normalized = []
+        update_ids = []
+        for update in updates:
+            if not isinstance(update, Mapping):
+                raise AdapterError("Provider update item must be an object")
+            update_id = update.get("update_id")
+            if isinstance(update_id, bool) or not isinstance(update_id, int) or update_id < 0:
+                raise AdapterError("Provider update is missing a valid numeric update_id")
+            update_ids.append(update_id)
+            message = self._normalize_update(update, self.platform_id)
+            if message is not None:
+                normalized.append(message)
+        return UpdateBatch(
+            messages=tuple(normalized),
+            next_offset=max(update_ids) + 1 if update_ids else None,
+        )
+
+    def send_message(self, chat_id, text, reply_markup=None):
+        if isinstance(chat_id, bool) or not isinstance(chat_id, (str, int)) or not str(chat_id):
+            raise ValueError("chat_id must be a non-empty string or integer")
+        if not isinstance(text, str) or not text:
+            raise ValueError("Refusing to send an empty message")
+        payload = {"chat_id": str(chat_id), "text": text}
+        if reply_markup is not None:
+            if not isinstance(reply_markup, Mapping):
+                raise ValueError("reply_markup must be an object")
+            payload["reply_markup"] = dict(reply_markup)
+        response = self._request("sendMessage", payload)
+        if not self._is_success(response) or not isinstance(response, Mapping):
+            return False
+        result = response.get("result")
+        return isinstance(result, Mapping) and isinstance(result.get("message_id"), int)
+
+    def register_commands(self, commands):
+        if isinstance(commands, (str, bytes)) or not isinstance(commands, Sequence):
+            raise ValueError("commands must be a sequence")
+        normalized = []
+        for item in commands:
+            if not isinstance(item, Mapping):
+                raise ValueError("each command must be an object")
+            command, description = item.get("command"), item.get("description")
+            if not isinstance(command, str) or not command or not isinstance(description, str) or not description:
+                raise ValueError("each command requires non-empty command and description")
+            normalized.append({"command": command, "description": description})
+        response = self._request("setMyCommands", {"commands": normalized})
+        return bool(self._is_success(response))
+
+
+class TelegramAdapter(_TelegramCompatibleAdapter):
+    """Telegram Bot API adapter using an injected authenticated transport."""
+
+    platform_id = "telegram"
+    base_url = "https://api.telegram.org"
+
+
+class BaleAdapter(_TelegramCompatibleAdapter):
+    """Bale Bot API adapter; its core HTTP envelope is Telegram-compatible."""
+
+    platform_id = "bale"
+    base_url = "https://tapi.bale.ai"
+

@@ -21,6 +21,18 @@ from runtime_storage import PlatformInboxStorage, PlatformRuntimeContext
 
 logger = logging.getLogger(__name__)
 
+SUPPORTED_EXTERNAL_PLATFORMS = frozenset({"telegram", "bale", "rubika"})
+
+
+def resolve_active_platform(value: str | None) -> str | None:
+    """Resolve exactly one external provider for a staged rollout."""
+    if value is None or not str(value).strip():
+        return None
+    normalized = str(value).strip().lower()
+    if normalized not in SUPPORTED_EXTERNAL_PLATFORMS:
+        raise ValueError("NEPTON_ACTIVE_PLATFORM must be telegram, bale, or rubika")
+    return normalized
+
 
 class PlatformRuntimeManager:
     def __init__(

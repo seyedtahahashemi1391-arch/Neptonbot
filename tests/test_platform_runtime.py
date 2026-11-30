@@ -65,6 +65,39 @@ class PlatformRuntimeManagerTests(unittest.TestCase):
         self.assertEqual(snapshot["threads_alive"], 0)
         self.assertTrue(pollers[0].released)
 
+    def test_does_not_restart_while_a_provider_call_is_still_blocked(self):
+        entered = threading.Event()
+        release = threading.Event()
+
+        class BlockingPoller(FakePoller):
+            def poll_once(self):
+                entered.set()
+                release.wait(2)
+                return 0
+
+        manager = PlatformRuntimeManager(
+            platforms={
+                "telegram": {
+                    "adapter": FakeAdapter(),
+                    "plan_builder": lambda item, history: {},
+                }
+            },
+            db_factory=self.db_factory,
+            poller_factory=BlockingPoller,
+            worker_factory=FakeWorker,
+            poll_idle_wait=0.01,
+        )
+        self.assertTrue(manager.start())
+        self.assertTrue(entered.wait(1))
+        stopped = manager.stop(0)
+        self.assertGreater(stopped["threads_alive"], 0)
+        self.assertFalse(manager.start())
+        release.set()
+        for thread in manager._threads:
+            thread.join(1)
+        self.assertTrue(manager.start())
+        manager.stop(1)
+
     def test_rejects_adapter_platform_mismatch(self):
         with self.assertRaises(ValueError):
             PlatformRuntimeManager(

@@ -20,6 +20,19 @@ class PlatformWorkerError(RuntimeError):
     """Raised when a platform worker cannot safely advance its queue item."""
 
 
+def is_allowed_private_recipient(
+    recipient: Any,
+    originating_chat_id: str,
+    admin_chat_id: str | None,
+) -> bool:
+    if isinstance(recipient, bool) or not isinstance(recipient, (str, int)):
+        return False
+    allowed = {str(originating_chat_id)}
+    if admin_chat_id is not None and str(admin_chat_id):
+        allowed.add(str(admin_chat_id))
+    return bool(str(recipient)) and str(recipient) in allowed
+
+
 def validate_private_response_plan(
     plan: Any,
     originating_chat_id: str,
@@ -33,16 +46,11 @@ def validate_private_response_plan(
     """
     if isinstance(plan, (str, bytes)) or not isinstance(plan, (list, tuple)):
         return False
-    allowed_recipients = {str(originating_chat_id)}
-    if admin_chat_id is not None and str(admin_chat_id):
-        allowed_recipients.add(str(admin_chat_id))
     for part in plan:
         if not isinstance(part, Mapping):
             return False
         recipient = part.get("chat_id")
-        if isinstance(recipient, bool) or not isinstance(recipient, (str, int)):
-            return False
-        if not str(recipient) or str(recipient) not in allowed_recipients:
+        if not is_allowed_private_recipient(recipient, originating_chat_id, admin_chat_id):
             return False
         if not isinstance(part.get("text"), str) or not part.get("text"):
             return False
@@ -165,10 +173,12 @@ class PlatformWorker:
             )
             if receipt is None:
                 raise PlatformWorkerError("response plan has no matching outbox receipt")
-            if str(receipt.get("platform_chat_id")) != chat_id:
+            if not is_allowed_private_recipient(
+                receipt.get("platform_chat_id"), chat_id, admin_chat_id
+            ):
                 self.storage.move_to_dead_letter(
                     self.context, queue_id, self.worker_id,
-                    "outbox recipient does not match the originating private chat",
+                    "outbox recipient is neither the originating chat nor this platform's admin",
                 )
                 return "blocked"
             status = receipt.get("status")

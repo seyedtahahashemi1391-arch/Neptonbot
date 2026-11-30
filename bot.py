@@ -3732,13 +3732,19 @@ def make_platform_plan_builder(platform_id):
                 return "سرویس هواشناسی فعلاً در دسترس نیست؛ پیش‌بینی حدسی ارائه نمی‌شود."
         return None
 
+    def platform_ai_responder(text, history, reply_context):
+        try:
+            return call_ai(
+                "platform:" + platform_id,
+                text,
+                reply_context=reply_context,
+                history_override=history,
+            )
+        except UserVisibleError as exc:
+            return str(exc)
+
     core = NeptonPlatformCore(
-        ai_responder=lambda text, history, reply_context: call_ai(
-            "platform:" + platform_id,
-            text,
-            reply_context=reply_context,
-            history_override=history,
-        ),
+        ai_responder=platform_ai_responder,
         is_creator_question=is_creator_question,
         creator_answer=CREATOR_ANSWER,
         fixed_answer=get_fixed_conversation_answer,

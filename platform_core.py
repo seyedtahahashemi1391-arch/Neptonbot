@@ -18,9 +18,9 @@ class NeptonPlatformCore:
         is_creator_question: Callable[[str], bool],
         creator_answer: str,
         fixed_answer: Callable[[str], str | None],
-        command_handler: Callable[[str, str], str | None] | None = None,
         start_message: str,
         help_message: str,
+        command_handler: Callable[[str, str], str | None] | None = None,
         max_message_length: int = 3500,
         reply_context_prefix: str = "__NEPTON_REPLY_CONTEXT__:",
     ) -> None:

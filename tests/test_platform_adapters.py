@@ -1,8 +1,8 @@
 import unittest
 
 from platform_adapters import (
-    AdapterError, AdapterCapabilities, RubikaAdapter, SoroushPlusAdapter,
-    platform_scoped_key, validate_adapter,
+    AdapterError, AdapterCapabilities, BaleAdapter, RubikaAdapter,
+    SoroushPlusAdapter, TelegramAdapter, platform_scoped_key, validate_adapter,
 )
 
 
@@ -83,6 +83,79 @@ class SoroushPlusAdapterTests(unittest.TestCase):
 
         self.assertTrue(adapter.register_commands(commands))
         self.assertEqual(transport.calls[0], ("setMyCommands", {"commands": commands}))
+
+
+class TelegramCompatibleAdapterTests(unittest.TestCase):
+    @staticmethod
+    def success(response):
+        return isinstance(response, dict) and response.get("ok") is True
+
+    def make_adapter(self, adapter_type, responses):
+        transport = FakeTransport(responses)
+        return adapter_type(transport, self.success), transport
+
+    def test_telegram_fetch_normalizes_messages_and_advances_over_non_message_events(self):
+        adapter, transport = self.make_adapter(TelegramAdapter, [{
+            "ok": True,
+            "result": [
+                {"update_id": 70, "message": {"chat": {"id": 123}, "text": "hello"}},
+                {"update_id": 71, "callback_query": {"id": "cb-1"}},
+                {"update_id": 72, "edited_message": {"chat": {"id": 123}, "text": "edited"}},
+            ],
+        }])
+        batch = adapter.fetch_updates(69)
+        self.assertEqual([m.text for m in batch.messages], ["hello", "edited"])
+        self.assertEqual([m.platform for m in batch.messages], ["telegram", "telegram"])
+        self.assertEqual(batch.next_offset, 73)
+        self.assertEqual(transport.calls, [
+            ("getUpdates", {"limit": 100, "timeout": 25, "offset": 69})
+        ])
+
+    def test_bale_uses_compatible_methods_and_its_own_platform_identity(self):
+        adapter, transport = self.make_adapter(BaleAdapter, [
+            {"ok": True, "result": [
+                {"update_id": 8, "message": {"chat": {"id": "b-1"}, "text": "سلام"}}
+            ]},
+            {"ok": True, "result": {"message_id": 99}},
+            {"ok": True, "result": True},
+        ])
+        self.assertEqual(adapter.base_url, "https://tapi.bale.ai")
+        batch = adapter.fetch_updates()
+        self.assertEqual(batch.messages[0].platform, "bale")
+        self.assertEqual(batch.next_offset, 9)
+        self.assertTrue(adapter.send_message("b-1", "پاسخ", {"inline_keyboard": []}))
+        self.assertTrue(adapter.register_commands([
+            {"command": "start", "description": "شروع"}
+        ]))
+        self.assertEqual(transport.calls[1], ("sendMessage", {
+            "chat_id": "b-1", "text": "پاسخ", "reply_markup": {"inline_keyboard": []}
+        }))
+        self.assertEqual(transport.calls[2], ("setMyCommands", {
+            "commands": [{"command": "start", "description": "شروع"}]
+        }))
+
+    def test_adapter_rejects_bad_offsets_and_unconfirmed_results(self):
+        adapter, _ = self.make_adapter(TelegramAdapter, [
+            {"ok": False, "description": "bad token"}
+        ])
+        with self.assertRaises(ValueError):
+            adapter.fetch_raw_updates("not-an-integer")
+        with self.assertRaises(AdapterError):
+            adapter.fetch_updates()
+
+    def test_send_requires_confirmed_message_receipt(self):
+        adapter, _ = self.make_adapter(TelegramAdapter, [
+            {"ok": True, "result": {}},
+            {"ok": False},
+        ])
+        self.assertFalse(adapter.send_message("123", "hello"))
+        self.assertFalse(adapter.send_message("123", "hello"))
+
+    def test_adapter_contracts_and_command_validation(self):
+        adapter, _ = self.make_adapter(BaleAdapter, [{"ok": True, "result": True}])
+        validate_adapter(adapter)
+        with self.assertRaises(ValueError):
+            adapter.register_commands([{"command": "start"}])
 
 
 if __name__ == "__main__":

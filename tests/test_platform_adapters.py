@@ -66,6 +66,7 @@ class SoroushPlusAdapterTests(unittest.TestCase):
                 {"update_id": 3, "channel_post": {"chat": {"id": "channel-1", "type": "channel"}, "text": "ignore"}},
                 {"update_id": 4, "message": {"chat": {"id": "private-1", "type": "private"}, "text": "keep"}},
                 {"update_id": 5, "message": {"chat_id": "private-2", "chat_type": "private", "text": "keep-fallback"}},
+                {"update_id": 6, "message": {"chat": {"id": "group-override", "type": "group"}, "chat_type": "private", "text": "must-ignore"}},
             ],
         }])
         batch = adapter.fetch_updates()
@@ -73,7 +74,7 @@ class SoroushPlusAdapterTests(unittest.TestCase):
             [(message.chat_id, message.text) for message in batch.messages],
             [("private-1", "keep"), ("private-2", "keep-fallback")],
         )
-        self.assertEqual(batch.next_offset, 6)
+        self.assertEqual(batch.next_offset, 7)
 
     def test_fetch_updates_accepts_nested_provider_envelope(self):
         adapter, _ = self.make_adapter([{"ok": True, "data": {"updates": [

@@ -1869,8 +1869,10 @@ def _start_platform_runtime():
         db_factory=db_connect,
         worker_count=1,
     )
-    manager.start()
+    # Publish before starting threads so startup rollback can always stop a
+    # partially initialized manager if thread creation fails.
     _platform_runtime_manager = manager
+    manager.start()
     logger.info(
         "Multi-platform runtime started platforms=%s",
         ",".join(sorted(configured)),
@@ -4238,10 +4240,10 @@ def start_runtime_services():
 
         try:
             init_database()
-            _start_platform_runtime()
             db_recover_interrupted_jobs()
             load_persistent_runtime_state()
             register_bot_commands()
+            _start_platform_runtime()
 
             _polling_stop.clear()
             _queue_wakeup.clear()

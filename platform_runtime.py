@@ -74,8 +74,11 @@ class PlatformRuntimeManager:
 
     def start(self) -> bool:
         with self._lock:
-            if self._started:
+            if self._started or any(thread.is_alive() for thread in self._threads):
                 return False
+            self._threads = []
+            self._pollers = {}
+            self._errors = {}
             self._stop.clear()
             for platform_id, config in self.platforms.items():
                 owner_id = f"platform-poller:{platform_id}:{uuid.uuid4().hex}"
@@ -185,5 +188,11 @@ class PlatformRuntimeManager:
                 continue
             thread.join(max(0.0, deadline - time.monotonic()))
         with self._lock:
-            self._started = False
+            alive = any(
+                thread.is_alive() and thread is not threading.current_thread()
+                for thread in self._threads
+            )
+            # Do not permit a second set of pollers/workers while an old loop
+            # is still blocked in a provider or database call.
+            self._started = alive
             return self.snapshot()

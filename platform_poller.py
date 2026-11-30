@@ -58,6 +58,15 @@ class PlatformPoller:
             return offset
         return stored_cursor
 
+    def release(self) -> bool:
+        """Release this poller's lease during a controlled shutdown."""
+        from platform_storage import release_platform_runtime_lease
+
+        with self.db_factory() as db:
+            return release_platform_runtime_lease(
+                db, self.context.platform_id, self.owner_id, float(self.clock())
+            )
+
     def poll_once(self) -> int:
         """Fetch one batch and atomically persist inbox rows plus its cursor."""
         with self.db_factory() as db:

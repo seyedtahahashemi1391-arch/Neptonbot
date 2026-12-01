@@ -34,6 +34,7 @@ jobs:
           --health-retries 5
     env:
       DATABASE_URL: postgresql://nepton:nepton@localhost:5432/nepton_test
+      PYTHONPATH: .
       NEPTON_DB_SSLMODE: disable
       BOT_TOKEN: ci-test-token
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

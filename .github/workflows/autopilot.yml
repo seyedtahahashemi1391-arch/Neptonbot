@@ -1,0 +1,73 @@
+name: NeptonBot AutoPilot
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "*/30 * * * *"
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: nepton-autopilot
+  cancel-in-progress: false
+
+jobs:
+  autonomous-maintenance:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: nepton
+          POSTGRES_PASSWORD: nepton
+          POSTGRES_DB: nepton_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U nepton -d nepton_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DATABASE_URL: postgresql://nepton:nepton@localhost:5432/nepton_test
+      PYTHONPATH: .
+      NEPTON_DB_SSLMODE: disable
+      BOT_TOKEN: ci-test-token
+      NEPTON_MODEL: ${{ vars.NEPTON_AUTOPILOT_MODEL || '@cf/zai-org/glm-4.7-flash' }}
+      NEPTON_DISABLE_AUTOSTART: "1"
+      NEPTON_AI_MODE: rules
+      SENTRY_DSN: ""
+    steps:
+      - name: Check out main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.14.10"
+      - name: Install project dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Check required AI credentials
+        env:
+          ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          if [ -z "$ACCOUNT_ID" ] || [ -z "$API_TOKEN" ]; then
+            echo "::warning::AutoPilot is installed but paused: add CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN as GitHub Actions secrets."
+            exit 0
+          fi
+      - name: Validate AutoPilot agent syntax
+        run: python -m py_compile tools/autopilot_agent.py
+      - name: Run bounded autonomous maintenance
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+        run: python tools/autopilot_agent.py

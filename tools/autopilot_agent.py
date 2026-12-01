@@ -56,7 +56,7 @@ def ask(task, source):
       "Only edit bot.py, platform_*.py, or tests/*.py. Prefer a focused regression test. If no safe improvement is clear, return an empty patch. "
       "Return ONLY valid JSON with string fields summary and patch. patch must be a unified diff beginning with diff --git, or empty. No shell commands.")
     payload = {"model": MODEL, "messages": [{"role":"system","content":system},
-      {"role":"user","content":"Task policy:\\n"+task[:10000]+"\\n\\nRead-only source context:\\n"+source}],
+      {"role":"user","content":"Task policy:\n"+task[:10000]+"\n\nRead-only source context:\n"+source}],
       "temperature":0.1,"max_tokens":5000}
     req = urllib.request.Request(url, data=json.dumps(payload).encode(),
       headers={"Authorization":"Bearer "+TOKEN,"Content-Type":"application/json"}, method="POST")
@@ -121,13 +121,14 @@ def main():
     command(["python","-m","unittest","discover","-s","tests","-v"], capture=False, clean=True)
     command(["python","tests/postgres_integration.py"], capture=False, clean=True)
     branch = "autopilot/" + datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+    command(["gh","auth","setup-git"])
     command(["git","config","user.name","github-actions[bot]"])
     command(["git","config","user.email","41898282+github-actions[bot]@users.noreply.github.com"])
     command(["git","switch","-c",branch])
     command(["git","add","--",*changed])
     command(["git","commit","-m","AutoPilot: "+summary[:65]])
     command(["git","push","--set-upstream","origin",branch])
-    body = "## AutoPilot proposal\\n\\n"+summary+"\\n\\n## Validation\\n- Unit tests passed\\n- PostgreSQL integration passed\\n- Changed paths allowlisted\\n\\nDraft only; not merged or deployed. Human review required."
+    body = "## AutoPilot proposal\n\n"+summary+"\n\n## Validation\n- Unit tests passed\n- PostgreSQL integration passed\n- Changed paths allowlisted\n\nDraft only; not merged or deployed. Human review required."
     command(["gh","pr","create","--draft","--base","main","--head",branch,"--title","AutoPilot: "+summary[:70],"--body",body])
     print("Draft PR created from "+branch)
     return 0

@@ -86,8 +86,26 @@ def validate(patch):
     files = re.findall(r"^diff --git a/(.+?) b/(.+?)$", patch, re.M)
     if not files or any(a != b or not allowed(b) for a,b in files):
         raise RuntimeError("Patch attempted to modify a prohibited path")
-    if any(x in patch for x in ("GIT binary patch","new file mode 120000","deleted file mode","rename from ","rename to ")):
-        raise RuntimeError("Binary, symlink, deletion, or rename changes are prohibited")
+
+    # Validate the actual patch headers as well as the summary paths. This
+    # prevents a crafted diff from hiding a second destination in ---/+++.
+    header_pairs = re.findall(r"^--- (.+)\\n\\+\\+\\+ (.+)$", patch, re.M)
+    if len(header_pairs) != len(files):
+        raise RuntimeError("Patch contains missing or malformed file headers")
+    for old_path, new_path in header_pairs:
+        old_path = old_path.split("\\t", 1)[0]
+        new_path = new_path.split("\\t", 1)[0]
+        if old_path != "/dev/null" and not (old_path.startswith("a/") and allowed(old_path[2:])):
+            raise RuntimeError("Patch contains a prohibited source path")
+        if new_path == "/dev/null" or not (new_path.startswith("b/") and allowed(new_path[2:])):
+            raise RuntimeError("Patch contains a prohibited destination path")
+        if old_path != "/dev/null" and old_path[2:] != new_path[2:]:
+            raise RuntimeError("Patch renames are prohibited")
+
+    if any(x in patch for x in ("GIT binary patch", "deleted file mode", "old mode ", "new mode ", "rename from ", "rename to ")):
+        raise RuntimeError("Binary, mode-change, deletion, or rename changes are prohibited")
+    if re.search(r"^new file mode (?!100644$)", patch, re.M):
+        raise RuntimeError("Only regular non-executable files may be added")
     p = subprocess.run(["git","apply","--check","-"], cwd=ROOT, input=patch, text=True, capture_output=True)
     if p.returncode:
         raise RuntimeError("Generated patch does not apply cleanly")
@@ -115,8 +133,15 @@ def main():
     if applied.returncode:
         raise RuntimeError("Patch application failed")
     changed = command(["git","diff","--name-only"]).splitlines()
+    untracked = command(["git","ls-files","--others","--exclude-standard"]).splitlines()
+    changed = sorted(set(changed + untracked))
     if not changed or any(not allowed(x) for x in changed):
         raise RuntimeError("Post-apply path validation failed")
+    # Refuse staged or pre-existing workspace changes; the runner must be clean.
+    status = command(["git","status","--porcelain","--untracked-files=all"])
+    status_paths = [line[3:] for line in status.splitlines() if len(line) >= 4]
+    if sorted(status_paths) != changed:
+        raise RuntimeError("Workspace contains unexpected or ambiguous file changes")
     command(["git","diff","--check"])
     command(["python","-m","unittest","discover","-s","tests","-v"], capture=False, clean=True)
     command(["python","tests/postgres_integration.py"], capture=False, clean=True)

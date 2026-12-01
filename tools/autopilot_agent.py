@@ -89,10 +89,11 @@ def validate(patch):
 
     # Validate the actual patch headers as well as the summary paths. This
     # prevents a crafted diff from hiding a second destination in ---/+++.
-    header_pairs = re.findall(r"^--- (.+)\n\+\+\+ (.+)$", patch, re.M)
-    if len(header_pairs) != len(files):
+    old_headers = re.findall(r"^--- (.+)$", patch, re.M)
+    new_headers = re.findall(r"^\+\+\+ (.+)$", patch, re.M)
+    if len(old_headers) != len(files) or len(new_headers) != len(files):
         raise RuntimeError("Patch contains missing or malformed file headers")
-    for old_path, new_path in header_pairs:
+    for old_path, new_path in zip(old_headers, new_headers):
         old_path = old_path.split("\t", 1)[0]
         new_path = new_path.split("\t", 1)[0]
         if old_path != "/dev/null" and not (old_path.startswith("a/") and allowed(old_path[2:])):

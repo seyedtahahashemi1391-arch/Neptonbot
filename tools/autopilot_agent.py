@@ -28,6 +28,21 @@ def allowed(path):
         return False
     return path == "bot.py" or path.startswith("tests/") or bool(re.fullmatch(r"platform_[A-Za-z0-9_]+\.py", path))
 
+def validate_workspace_paths(paths, root=ROOT):
+    """Require every changed path to be an allowlisted regular file, never a symlink."""
+    for rel in paths:
+        if not allowed(rel):
+            raise RuntimeError("Post-apply path validation failed")
+        target = root / rel
+        current = root
+        for part in Path(rel).parts:
+            current = current / part
+            if current.is_symlink():
+                raise RuntimeError("Symlink changes are prohibited")
+        if not target.is_file():
+            raise RuntimeError("Only regular files may be changed")
+
+
 def context():
     paths = [ROOT / "bot.py"] + sorted(ROOT.glob("platform_*.py")) + sorted((ROOT / "tests").glob("*.py"))
     parts, total = [], 0
@@ -136,8 +151,9 @@ def main():
     changed = command(["git","diff","--name-only"]).splitlines()
     untracked = command(["git","ls-files","--others","--exclude-standard"]).splitlines()
     changed = sorted(set(changed + untracked))
-    if not changed or any(not allowed(x) for x in changed):
+    if not changed:
         raise RuntimeError("Post-apply path validation failed")
+    validate_workspace_paths(changed)
     # Refuse staged or pre-existing workspace changes; the runner must be clean.
     status = command(["git","status","--porcelain","--untracked-files=all"])
     status_paths = [line[3:] for line in status.splitlines() if len(line) >= 4]

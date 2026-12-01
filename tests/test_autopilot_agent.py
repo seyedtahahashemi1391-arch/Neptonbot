@@ -24,29 +24,29 @@ class AutoPilotPathAllowlistTests(unittest.TestCase):
     @patch("tools.autopilot_agent.subprocess.run", return_value=SimpleNamespace(returncode=0))
     def test_accepts_valid_allowlisted_patch(self, _run):
         patch_text = (
-            "diff --git a/bot.py b/bot.py\\n"
-            "--- a/bot.py\\n"
-            "+++ b/bot.py\\n"
-            "@@ -1 +1 @@\\n-old\\n+new\\n"
+            "diff --git a/bot.py b/bot.py\n"
+            "--- a/bot.py\n"
+            "+++ b/bot.py\n"
+            "@@ -1 +1 @@\n-old\n+new\n"
         )
         validate(patch_text)
 
     def test_rejects_destination_hidden_in_patch_headers(self):
         patch_text = (
-            "diff --git a/bot.py b/bot.py\\n"
-            "--- a/bot.py\\n"
-            "+++ b/.github/workflows/pwn.yml\\n"
-            "@@ -1 +1 @@\\n-old\\n+new\\n"
+            "diff --git a/bot.py b/bot.py\n"
+            "--- a/bot.py\n"
+            "+++ b/.github/workflows/pwn.yml\n"
+            "@@ -1 +1 @@\n-old\n+new\n"
         )
         with self.assertRaises(RuntimeError):
             validate(patch_text)
 
     def test_rejects_rename_even_when_both_paths_are_allowed(self):
         patch_text = (
-            "diff --git a/bot.py b/tests/test_new.py\\n"
-            "--- a/bot.py\\n"
-            "+++ b/tests/test_new.py\\n"
-            "@@ -1 +1 @@\\n-old\\n+new\\n"
+            "diff --git a/bot.py b/tests/test_new.py\n"
+            "--- a/bot.py\n"
+            "+++ b/tests/test_new.py\n"
+            "@@ -1 +1 @@\n-old\n+new\n"
         )
         with self.assertRaises(RuntimeError):
             validate(patch_text)

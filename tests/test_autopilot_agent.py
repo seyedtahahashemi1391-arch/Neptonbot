@@ -1,8 +1,10 @@
+import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from tools.autopilot_agent import allowed, validate
+from tools.autopilot_agent import allowed, validate, validate_workspace_paths
 
 
 class AutoPilotPathAllowlistTests(unittest.TestCase):
@@ -40,6 +42,23 @@ class AutoPilotPathAllowlistTests(unittest.TestCase):
         )
         with self.assertRaises(RuntimeError):
             validate(patch_text)
+
+    def test_workspace_validation_accepts_regular_allowlisted_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "tests").mkdir()
+            (root / "tests" / "test_ok.py").write_text("pass", encoding="utf-8")
+            validate_workspace_paths(["tests/test_ok.py"], root=root)
+
+    def test_workspace_validation_rejects_symlink_target(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            outside = root / "outside.py"
+            outside.write_text("pass", encoding="utf-8")
+            (root / "tests").mkdir()
+            (root / "tests" / "test_link.py").symlink_to(outside)
+            with self.assertRaises(RuntimeError):
+                validate_workspace_paths(["tests/test_link.py"], root=root)
 
     def test_rejects_rename_even_when_both_paths_are_allowed(self):
         patch_text = (

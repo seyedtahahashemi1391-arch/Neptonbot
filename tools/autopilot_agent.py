@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Bounded NeptonBot coding agent: opens draft PRs only; never merges or deploys."""
-import json, os, re, subprocess, sys, urllib.error, urllib.request
+import json, os, re, socket, subprocess, sys, urllib.error, urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -8,8 +8,8 @@ ROOT = Path(__file__).resolve().parents[1]
 ACCOUNT = os.getenv("CLOUDFLARE_ACCOUNT_ID", "").strip()
 TOKEN = os.getenv("CLOUDFLARE_API_TOKEN", "").strip()
 MODEL = os.getenv("NEPTON_MODEL", "@cf/zai-org/glm-4.7-flash").strip()
-MAX_CONTEXT = 80000
-MAX_PATCH = 30000
+MAX_CONTEXT = 32000
+MAX_PATCH = 20000
 
 def command(args, *, capture=True, clean=False):
     env = os.environ.copy()
@@ -72,16 +72,26 @@ def ask(task, source):
       "Return ONLY valid JSON with string fields summary and patch. patch must be a unified diff beginning with diff --git, or empty. No shell commands.")
     payload = {"model": MODEL, "messages": [{"role":"system","content":system},
       {"role":"user","content":"Task policy:\n"+task[:10000]+"\n\nRead-only source context:\n"+source}],
-      "temperature":0.1,"max_tokens":5000}
+      "temperature":0.0,"max_tokens":2500}
     req = urllib.request.Request(url, data=json.dumps(payload).encode(),
-      headers={"Authorization":"Bearer "+TOKEN,"Content-Type":"application/json"}, method="POST")
+      headers={"Authorization":"Bearer "+TOKEN,"Content-Type":"application/json","Accept":"application/json","User-Agent":"NeptonBot-AutoPilot/1.0"}, method="POST")
     try:
-        with urllib.request.urlopen(req, timeout=90) as response:
-            data = json.loads(response.read().decode("utf-8"))
+        with urllib.request.urlopen(req, timeout=180) as response:
+            raw = response.read(4_000_001)
+        if len(raw) > 4_000_000:
+            raise RuntimeError("Cloudflare AI response exceeded the 4 MB safety limit")
+        data = json.loads(raw.decode("utf-8"))
     except urllib.error.HTTPError as exc:
         raise RuntimeError(f"Cloudflare AI returned HTTP {exc.code}") from None
-    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError):
-        raise RuntimeError("Cloudflare AI request failed or returned invalid JSON") from None
+    except (TimeoutError, socket.timeout):
+        raise RuntimeError("Cloudflare AI request timed out after 180 seconds; check model availability and account limits") from None
+    except urllib.error.URLError as exc:
+        reason = exc.reason
+        if isinstance(reason, (TimeoutError, socket.timeout)):
+            raise RuntimeError("Cloudflare AI connection timed out; check network reachability and account limits") from None
+        raise RuntimeError(f"Cloudflare AI network error: {type(reason).__name__}") from None
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise RuntimeError("Cloudflare AI returned a non-JSON response") from None
     try:
         text = data["choices"][0]["message"]["content"]
         if isinstance(text, list):

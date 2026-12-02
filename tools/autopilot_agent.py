@@ -95,12 +95,40 @@ def ask(task, source):
     except (UnicodeDecodeError, json.JSONDecodeError):
         raise RuntimeError("Cloudflare AI returned a non-JSON response") from None
     try:
-        text = data["choices"][0]["message"]["content"]
-        if isinstance(text, list):
-            text = "".join(str(x.get("text","")) for x in text if isinstance(x,dict))
-        result = json.loads(str(text).strip())
-    except (KeyError, IndexError, TypeError, json.JSONDecodeError):
-        raise RuntimeError("Cloudflare AI returned an invalid response format") from None
+        choices = data["choices"]
+        if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+            raise ValueError("choices")
+        choice = choices[0]
+        message = choice.get("message")
+        if not isinstance(message, dict):
+            raise ValueError("message")
+        content = message.get("content")
+        if isinstance(content, list):
+            content = "".join(
+                str(item.get("text", "")) for item in content if isinstance(item, dict)
+            )
+        if not isinstance(content, str) or not content.strip():
+            raise ValueError("content")
+        result = json.loads(content.strip())
+    except (KeyError, IndexError, TypeError, ValueError, json.JSONDecodeError):
+        # Log structure only: never include prompts, model output, tokens, or user data.
+        choices = data.get("choices")
+        first = choices[0] if isinstance(choices, list) and choices else None
+        message = first.get("message") if isinstance(first, dict) else None
+        content = message.get("content") if isinstance(message, dict) else None
+        metadata = {
+            "top_level_keys": sorted(str(k) for k in data)[:20] if isinstance(data, dict) else [],
+            "choices_type": type(choices).__name__,
+            "choices_count": len(choices) if isinstance(choices, list) else None,
+            "choice_keys": sorted(str(k) for k in first)[:20] if isinstance(first, dict) else [],
+            "message_type": type(message).__name__,
+            "message_keys": sorted(str(k) for k in message)[:20] if isinstance(message, dict) else [],
+            "content_type": type(content).__name__,
+            "content_length": len(content) if isinstance(content, (str, list)) else None,
+            "finish_reason": first.get("finish_reason") if isinstance(first, dict) and isinstance(first.get("finish_reason"), str) else None,
+            "usage_keys": sorted(str(k) for k in data.get("usage", {}))[:20] if isinstance(data, dict) and isinstance(data.get("usage"), dict) else [],
+        }
+        raise RuntimeError("Cloudflare AI returned an invalid response format; sanitized shape=" + json.dumps(metadata, sort_keys=True)) from None
     if not isinstance(result,dict) or not isinstance(result.get("summary"),str) or not isinstance(result.get("patch"),str):
         raise RuntimeError("AI response must contain summary and patch strings")
     if len(result["patch"]) > MAX_PATCH:

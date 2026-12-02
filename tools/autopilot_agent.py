@@ -72,7 +72,9 @@ def ask(task, source):
       "Return ONLY valid JSON with string fields summary and patch. patch must be a unified diff beginning with diff --git, or empty. No shell commands.")
     payload = {"model": MODEL, "messages": [{"role":"system","content":system},
       {"role":"user","content":"Task policy:\n"+task[:10000]+"\n\nRead-only source context:\n"+source}],
-      "temperature":0.0,"max_tokens":2500}
+      "temperature":0.0,"max_completion_tokens":2500,
+      "chat_template_kwargs":{"enable_thinking":False},
+      "response_format":{"type":"json_object"}}
     req = urllib.request.Request(url, data=json.dumps(payload).encode(),
       headers={"Authorization":"Bearer "+TOKEN,"Content-Type":"application/json","Accept":"application/json","User-Agent":"NeptonBot-AutoPilot/1.0"}, method="POST")
     try:

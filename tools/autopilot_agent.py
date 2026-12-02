@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Bounded NeptonBot coding agent: opens draft PRs only; never merges or deploys."""
-import json, os, re, subprocess, sys, urllib.error, urllib.request
+import json, os, re, socket, subprocess, sys, urllib.error, urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -8,8 +8,8 @@ ROOT = Path(__file__).resolve().parents[1]
 ACCOUNT = os.getenv("CLOUDFLARE_ACCOUNT_ID", "").strip()
 TOKEN = os.getenv("CLOUDFLARE_API_TOKEN", "").strip()
 MODEL = os.getenv("NEPTON_MODEL", "@cf/zai-org/glm-4.7-flash").strip()
-MAX_CONTEXT = 80000
-MAX_PATCH = 30000
+MAX_CONTEXT = 32000
+MAX_PATCH = 20000
 
 def command(args, *, capture=True, clean=False):
     env = os.environ.copy()
@@ -27,6 +27,21 @@ def allowed(path):
     if path.startswith("/") or ".." in Path(path).parts:
         return False
     return path == "bot.py" or path.startswith("tests/") or bool(re.fullmatch(r"platform_[A-Za-z0-9_]+\.py", path))
+
+def validate_workspace_paths(paths, root=ROOT):
+    """Require every changed path to be an allowlisted regular file, never a symlink."""
+    for rel in paths:
+        if not allowed(rel):
+            raise RuntimeError("Post-apply path validation failed")
+        target = root / rel
+        current = root
+        for part in Path(rel).parts:
+            current = current / part
+            if current.is_symlink():
+                raise RuntimeError("Symlink changes are prohibited")
+        if not target.is_file():
+            raise RuntimeError("Only regular files may be changed")
+
 
 def context():
     paths = [ROOT / "bot.py"] + sorted(ROOT.glob("platform_*.py")) + sorted((ROOT / "tests").glob("*.py"))
@@ -57,16 +72,28 @@ def ask(task, source):
       "Return ONLY valid JSON with string fields summary and patch. patch must be a unified diff beginning with diff --git, or empty. No shell commands.")
     payload = {"model": MODEL, "messages": [{"role":"system","content":system},
       {"role":"user","content":"Task policy:\n"+task[:10000]+"\n\nRead-only source context:\n"+source}],
-      "temperature":0.1,"max_tokens":5000}
+      "temperature":0.0,"max_completion_tokens":2500,
+      "chat_template_kwargs":{"enable_thinking":False},
+      "response_format":{"type":"json_object"}}
     req = urllib.request.Request(url, data=json.dumps(payload).encode(),
-      headers={"Authorization":"Bearer "+TOKEN,"Content-Type":"application/json"}, method="POST")
+      headers={"Authorization":"Bearer "+TOKEN,"Content-Type":"application/json","Accept":"application/json","User-Agent":"NeptonBot-AutoPilot/1.0"}, method="POST")
     try:
-        with urllib.request.urlopen(req, timeout=90) as response:
-            data = json.loads(response.read().decode("utf-8"))
+        with urllib.request.urlopen(req, timeout=180) as response:
+            raw = response.read(4_000_001)
+        if len(raw) > 4_000_000:
+            raise RuntimeError("Cloudflare AI response exceeded the 4 MB safety limit")
+        data = json.loads(raw.decode("utf-8"))
     except urllib.error.HTTPError as exc:
         raise RuntimeError(f"Cloudflare AI returned HTTP {exc.code}") from None
-    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError):
-        raise RuntimeError("Cloudflare AI request failed or returned invalid JSON") from None
+    except (TimeoutError, socket.timeout):
+        raise RuntimeError("Cloudflare AI request timed out after 180 seconds; check model availability and account limits") from None
+    except urllib.error.URLError as exc:
+        reason = exc.reason
+        if isinstance(reason, (TimeoutError, socket.timeout)):
+            raise RuntimeError("Cloudflare AI connection timed out; check network reachability and account limits") from None
+        raise RuntimeError(f"Cloudflare AI network error: {type(reason).__name__}") from None
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise RuntimeError("Cloudflare AI returned a non-JSON response") from None
     try:
         text = data["choices"][0]["message"]["content"]
         if isinstance(text, list):
@@ -86,8 +113,27 @@ def validate(patch):
     files = re.findall(r"^diff --git a/(.+?) b/(.+?)$", patch, re.M)
     if not files or any(a != b or not allowed(b) for a,b in files):
         raise RuntimeError("Patch attempted to modify a prohibited path")
-    if any(x in patch for x in ("GIT binary patch","new file mode 120000","deleted file mode","rename from ","rename to ")):
-        raise RuntimeError("Binary, symlink, deletion, or rename changes are prohibited")
+
+    # Validate the actual patch headers as well as the summary paths. This
+    # prevents a crafted diff from hiding a second destination in ---/+++.
+    old_headers = re.findall(r"^--- (.+)$", patch, re.M)
+    new_headers = re.findall(r"^\+\+\+ (.+)$", patch, re.M)
+    if len(old_headers) != len(files) or len(new_headers) != len(files):
+        raise RuntimeError("Patch contains missing or malformed file headers")
+    for old_path, new_path in zip(old_headers, new_headers):
+        old_path = old_path.split("\t", 1)[0]
+        new_path = new_path.split("\t", 1)[0]
+        if old_path != "/dev/null" and not (old_path.startswith("a/") and allowed(old_path[2:])):
+            raise RuntimeError("Patch contains a prohibited source path")
+        if new_path == "/dev/null" or not (new_path.startswith("b/") and allowed(new_path[2:])):
+            raise RuntimeError("Patch contains a prohibited destination path")
+        if old_path != "/dev/null" and old_path[2:] != new_path[2:]:
+            raise RuntimeError("Patch renames are prohibited")
+
+    if any(x in patch for x in ("GIT binary patch", "deleted file mode", "old mode ", "new mode ", "rename from ", "rename to ")):
+        raise RuntimeError("Binary, mode-change, deletion, or rename changes are prohibited")
+    if re.search(r"^new file mode (?!100644$)", patch, re.M):
+        raise RuntimeError("Only regular non-executable files may be added")
     p = subprocess.run(["git","apply","--check","-"], cwd=ROOT, input=patch, text=True, capture_output=True)
     if p.returncode:
         raise RuntimeError("Generated patch does not apply cleanly")
@@ -115,8 +161,16 @@ def main():
     if applied.returncode:
         raise RuntimeError("Patch application failed")
     changed = command(["git","diff","--name-only"]).splitlines()
-    if not changed or any(not allowed(x) for x in changed):
+    untracked = command(["git","ls-files","--others","--exclude-standard"]).splitlines()
+    changed = sorted(set(changed + untracked))
+    if not changed:
         raise RuntimeError("Post-apply path validation failed")
+    validate_workspace_paths(changed)
+    # Refuse staged or pre-existing workspace changes; the runner must be clean.
+    status = command(["git","status","--porcelain","--untracked-files=all"])
+    status_paths = [line[3:] for line in status.splitlines() if len(line) >= 4]
+    if sorted(status_paths) != changed:
+        raise RuntimeError("Workspace contains unexpected or ambiguous file changes")
     command(["git","diff","--check"])
     command(["python","-m","unittest","discover","-s","tests","-v"], capture=False, clean=True)
     command(["python","tests/postgres_integration.py"], capture=False, clean=True)

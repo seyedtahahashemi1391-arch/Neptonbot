@@ -139,6 +139,7 @@ class AutoPilotCloudflareRequestTests(unittest.TestCase):
         self.assertIn('"finish_reason": "stop"', message)
         self.assertNotIn("secret-response-id", message)
         self.assertNotIn("prompt_tokens", message)
+        self.assertNotIn("usage_keys", message)
         self.assertNotIn("source context", message)
 
     @patch("tools.autopilot_agent.urllib.request.urlopen")

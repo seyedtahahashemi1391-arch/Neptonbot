@@ -126,7 +126,6 @@ def ask(task, source):
             "content_type": type(content).__name__,
             "content_length": len(content) if isinstance(content, (str, list)) else None,
             "finish_reason": first.get("finish_reason") if isinstance(first, dict) and isinstance(first.get("finish_reason"), str) else None,
-            "usage_keys": sorted(str(k) for k in data.get("usage", {}))[:20] if isinstance(data, dict) and isinstance(data.get("usage"), dict) else [],
         }
         raise RuntimeError("Cloudflare AI returned an invalid response format; sanitized shape=" + json.dumps(metadata, sort_keys=True)) from None
     if not isinstance(result,dict) or not isinstance(result.get("summary"),str) or not isinstance(result.get("patch"),str):

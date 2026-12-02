@@ -121,6 +121,37 @@ class AutoPilotCloudflareRequestTests(unittest.TestCase):
             ask("Improve tests", "source context")
 
     @patch("tools.autopilot_agent.urllib.request.urlopen")
+    def test_invalid_content_reports_only_sanitized_shape(self, urlopen):
+        response = MagicMock()
+        response.__enter__.return_value = response
+        response.read.return_value = json.dumps({
+            "id": "secret-response-id",
+            "choices": [{"message": {"content": None}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 12, "completion_tokens": 3},
+        }).encode("utf-8")
+        urlopen.return_value = response
+
+        with self.assertRaisesRegex(RuntimeError, "content_type.*NoneType") as caught:
+            ask("Improve tests", "source context")
+
+        message = str(caught.exception)
+        self.assertIn('"choices_count": 1', message)
+        self.assertIn('"finish_reason": "stop"', message)
+        self.assertNotIn("secret-response-id", message)
+        self.assertNotIn("prompt_tokens", message)
+        self.assertNotIn("source context", message)
+
+    @patch("tools.autopilot_agent.urllib.request.urlopen")
+    def test_missing_choices_reports_response_shape(self, urlopen):
+        response = MagicMock()
+        response.__enter__.return_value = response
+        response.read.return_value = json.dumps({"result": {"status": "ok"}}).encode("utf-8")
+        urlopen.return_value = response
+
+        with self.assertRaisesRegex(RuntimeError, "choices_type.*NoneType"):
+            ask("Improve tests", "source context")
+
+    @patch("tools.autopilot_agent.urllib.request.urlopen")
     def test_invalid_outer_json_has_specific_error(self, urlopen):
         response = MagicMock()
         response.__enter__.return_value = response

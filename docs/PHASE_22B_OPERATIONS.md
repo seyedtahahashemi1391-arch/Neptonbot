@@ -1,12 +1,12 @@
 # Phase 22B platform integration notes
 
-## Follow-up verification — 2026-11-30 11:48 UTC
+## Latest feature-branch verification — 2026-12-02
 
-- The latest PR head is `e1a84744f9d8c9cf1854a09b2750d53c5fc6bb47`. Its GitHub Actions run `46411825683` completed successfully: both `unit-tests` and `postgres-integration` concluded `success`.
-- A user-triggered Soroush `/start` smoke test returned the expected Nepton welcome response. Render logs at 2026-11-30 11:45:07 UTC recorded `queue_total_ms=7092` and `queue_wait_ms=1512`, consistent with the user's reported 7-second end-to-end response. This confirms the private-chat command path worked for this sample; it does not prove group rejection.
-- Code review reconfirmed that production `main`'s `extract_message()` accepts `channel_post` and extracts chat IDs without verifying a private-chat discriminator. The feature-branch Soroush normalizer rejects explicit group/channel types but still accepts unclassified chat metadata. Strict Soroush PV-only enforcement remains a release blocker until the actual Soroush update envelope is verified and tested fail-closed without breaking valid private updates.
-- The user supplied rendered bot output, not the raw inbound update JSON. No raw update schema was inferred from the response text.
-- No production code, runtime settings, credentials, or deployment were changed during this follow-up.
+- Current PR #57 head: `6737078b9d788b817bf9a9caa46b0d335cee63a2`. GitHub Actions run `46413278431` completed successfully: both `unit-tests` and `postgres-integration` concluded `success`.
+- The Soroush legacy parser and adapter now require an explicit `private` chat discriminator and reject `channel_post`, group, supergroup, channel, and unclassified envelopes. This is deliberately fail-closed; compatibility with the actual Soroush private-update envelope remains unverified and is a release blocker until a sanitized inbound sample or authoritative schema confirms it.
+- The earlier smoke test confirmed one private `/start` response but did not capture the raw inbound update. Do not treat that response as proof that the new strict parser is compatible with the provider's real payload.
+- Telegram and Bale adapters reject group, channel, and unclassified chats. Rubika accepts only private `b0` chat identifiers. Real provider-backed tests remain outstanding.
+- PR #57 is still a draft and is not deployed. Production remains on the separate `main` branch; no production code, runtime settings, credentials, or deployment were changed by this verification.
 
 ## Production verification checkpoint — 2026-11-30
 

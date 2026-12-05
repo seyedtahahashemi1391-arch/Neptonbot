@@ -70,8 +70,8 @@ class NeptonPlatformCoreTests(unittest.TestCase):
             admin_chat_id="admin-rubika", feedback_pending=False,
         )
         allowed = self.core.build(
-            self.item("/admin", "admin-bale"), [],
-            admin_chat_id="admin-bale", feedback_pending=False,
+            self.item("/admin", "admin-rubika"), [],
+            admin_chat_id="admin-rubika", feedback_pending=False,
         )
         self.assertIn("فقط برای مدیر", denied["response_plan"][0]["text"])
         self.assertIn("پنل مدیریت", allowed["response_plan"][0]["text"])

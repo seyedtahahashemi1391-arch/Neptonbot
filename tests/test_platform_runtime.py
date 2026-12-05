@@ -1,5 +1,6 @@
 import threading
 import unittest
+from unittest import mock
 from contextlib import contextmanager
 
 from platform_runtime import PlatformRuntimeManager, resolve_active_platform, resolve_active_platforms
@@ -117,6 +118,53 @@ class PlatformRuntimeManagerTests(unittest.TestCase):
             thread.join(1)
         self.assertTrue(manager.start())
         manager.stop(1)
+
+
+    def test_partial_start_failure_stops_and_joins_started_threads(self):
+        pollers = []
+        real_thread = threading.Thread
+        start_count = {"value": 0}
+
+        class FailingThread:
+            def __init__(self, *args, **kwargs):
+                self._thread = real_thread(*args, **kwargs)
+
+            def start(self):
+                start_count["value"] += 1
+                if start_count["value"] == 2:
+                    raise RuntimeError("simulated thread start failure")
+                self._thread.start()
+
+            def join(self, timeout=None):
+                return self._thread.join(timeout)
+
+            def is_alive(self):
+                return self._thread.is_alive()
+
+        def poller_factory(**kwargs):
+            poller = FakePoller(**kwargs)
+            pollers.append(poller)
+            return poller
+
+        manager = PlatformRuntimeManager(
+            platforms={
+                "telegram": {
+                    "adapter": FakeAdapter(),
+                    "plan_builder": lambda item, history: {},
+                }
+            },
+            db_factory=self.db_factory,
+            poller_factory=poller_factory,
+            worker_factory=FakeWorker,
+            poll_idle_wait=0.01,
+        )
+        with mock.patch("platform_runtime.threading.Thread", FailingThread):
+            with self.assertRaisesRegex(RuntimeError, "simulated thread start failure"):
+                manager.start()
+
+        self.assertTrue(manager._stop.is_set())
+        self.assertEqual(manager.snapshot()["threads_alive"], 0)
+        self.assertTrue(pollers[0].released)
 
     def test_rejects_adapter_platform_mismatch(self):
         with self.assertRaises(ValueError):

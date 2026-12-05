@@ -227,6 +227,66 @@ class PlatformPollerTests(unittest.TestCase):
                 plan_builder=lambda item, history: {},
             )
 
+    def test_cancel_during_ai_planning_suppresses_response_and_keeps_cancel_command(self):
+        self._enqueue_platform_message()
+        context = PlatformRuntimeContext("telegram")
+        storage = PlatformInboxStorage(self.db)
+
+        class DeliveryAdapter:
+            platform_id = "telegram"
+            def __init__(self):
+                self.sent = []
+            def send_message(self, chat_id, text, reply_markup=None):
+                self.sent.append((chat_id, text))
+                return True
+
+        adapter = DeliveryAdapter()
+
+        def plan_builder(item, history):
+            # Simulate the poller receiving /cancel while the AI responder is running.
+            storage.persist_inbox_batch(
+                context,
+                [{
+                    "update_id": "cancel-update",
+                    "processed_at": 2.0,
+                    "chat_id": item["platform_chat_id"],
+                    "message_text": "/cancel",
+                }],
+                "cursor-after-cancel",
+            )
+            return {
+                "response_plan": [{
+                    "chat_id": item["platform_chat_id"],
+                    "text": "this response must be suppressed",
+                }],
+                "history_user": item["message_text"],
+                "history_assistant": "this response must be suppressed",
+            }
+
+        worker = PlatformWorker(
+            context=context,
+            adapter=adapter,
+            storage=storage,
+            worker_id="worker-cancel",
+            plan_builder=plan_builder,
+        )
+        self.assertEqual(worker.process_once(), "cancelled")
+        self.assertEqual(adapter.sent, [])
+        rows = self.db.execute("""
+            SELECT platform_queue_id, message_text, status
+            FROM platform_message_queue
+            WHERE platform_id='telegram'
+            ORDER BY platform_queue_id
+        """).fetchall()
+        self.assertEqual(
+            [(row["platform_queue_id"], row["message_text"], row["status"]) for row in rows],
+            [("cancel-update", "/cancel", "pending")],
+        )
+        self.assertEqual(self.db.execute("""
+            SELECT COUNT(*) AS n FROM platform_delivery_outbox
+            WHERE platform_id='telegram' AND platform_queue_id='10'
+        """).fetchone()["n"], 0)
+
     def test_poll_once_persists_platform_scoped_inbox_and_cursor(self):
         adapter = FakeAdapter(UpdateBatch(
             messages=(NormalizedMessage("telegram", 10, "chat-1", "hello"),),

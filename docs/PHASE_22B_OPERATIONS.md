@@ -116,7 +116,7 @@ PYTHONPATH=. python tests/postgres_integration.py
    approval.
 
 The platform core currently supports start/help, reset, admin-only status,
-feedback/cancel, creator/fixed answers, AI replies with platform-scoped history,
+feedback/cancel (including durable suppression of a response being generated), creator/fixed answers, AI replies with platform-scoped history,
 and live search/weather/market commands. The weather interaction is currently
 single-command (`/weather CITY`) rather than the old multi-turn city prompt.
 
@@ -130,15 +130,14 @@ private-chat smoke test is still mandatory before activation. Rubika must never 
 
 ## Current release checkpoint — 2026-12-05 (PR #66)
 
-- Latest code commit reviewed: `409699720124ac58892dd4f8a3790720011c018b`, based directly on main commit `28bd4e782409acf2c76e3f7128aa49369e5d3465`.
-- GitHub Actions run `47498596111`: both `unit-tests` and `postgres-integration` completed successfully.
-- Unit tests: 241 passed, including a regression test for cleanup after partial runtime thread startup. PostgreSQL integration also passed, including inbox atomicity, worker lifecycle, request quotas, runtime leases, and concurrent worker claims.
+- The latest application-code CI run before the cancellation addition passed both required jobs; a fresh run for the current head is required.
+- Cancellation now has regression coverage for suppression during AI planning and the atomic boundary before provider send. The current commit must pass CI before this behavior is considered verified.
 - Reliability review fixed partial-startup cleanup in `PlatformRuntimeManager.start()`: an error starting a later thread now signals shutdown and joins already-started loops before propagating the error.
 - The implementation includes platform-scoped runtime, per-platform request quotas, owner-only diagnostics, and repaired test discovery. It remains a draft and is not production code.
 - Render production remains on `main`, Auto Deploy disabled. Latest observed live deploy: `32bd91f726d71f2558eff9fcd2c5a9d3a4bd31f7` (2026-12-01). No production deployment, environment-variable, credential, or database change was made during this checkpoint.
 - Render service `Neptonbot` is Free with one instance. Its health-check path is empty although `GET /health` exists. The available Render connection did not expose a supported service-settings update action, so this remains an infrastructure task.
 - The queried 2026-12-04 to 2026-12-05 log window contained transient polling warnings and an Open-Meteo fallback warning, with no ERROR-level entries returned. This bounded query does not establish that no errors occurred outside the window.
-- Provider-backed tests, authoritative Soroush private-update contract, Rubika v3 confirmation, real owner chat IDs, in-flight AI cancellation, backup/restore, alerting, and rollback remain release blockers.
+- Provider-backed tests, authoritative Soroush private-update contract, real owner chat IDs, backup/restore, alerting, and rollback remain release blockers. `/cancel` is detected during inbox persistence and suppresses an active response before delivery; if a provider send has already started, its outcome cannot be recalled. The AI API call itself may finish in the background, but its result is discarded.
 
 Do not merge PR #66 or enable `NEPTON_MULTI_PLATFORM_ENABLED=1` until provider-backed and operational blockers are closed. CI success is necessary but not sufficient for production activation.
 

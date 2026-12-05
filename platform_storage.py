@@ -93,6 +93,15 @@ def initialize_platform_storage(db: Any) -> None:
     """)
 
     db.execute("""
+        CREATE TABLE IF NOT EXISTS platform_cancel_requests (
+            platform_id TEXT NOT NULL,
+            platform_queue_id TEXT NOT NULL,
+            requested_at DOUBLE PRECISION NOT NULL,
+            PRIMARY KEY(platform_id, platform_queue_id)
+        )
+    """)
+
+    db.execute("""
         CREATE TABLE IF NOT EXISTS platform_admin_identity (
             platform_id TEXT PRIMARY KEY,
             platform_chat_id TEXT NOT NULL

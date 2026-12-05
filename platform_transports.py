@@ -1,4 +1,4 @@
-"""Credential-gated HTTP transports for Telegram and Bale.
+"""Credential-gated HTTP transport for Telegram.
 
 No request is made during import or construction. Callers must explicitly ask
 for a configured transport; credentials are read from environment variables
@@ -18,7 +18,6 @@ from platform_adapters import AdapterError
 
 _PROVIDER_CONFIG = {
     "telegram": ("TELEGRAM_BOT_TOKEN", "https://api.telegram.org"),
-    "bale": ("BALE_BOT_TOKEN", "https://tapi.bale.ai"),
 }
 
 RUBIKA_API_BASE_URL = "https://botapi.rubika.ir/v3"
@@ -42,7 +41,7 @@ class _SessionProvider:
 
 
 class BotAPIHTTPTransport:
-    """Small POST-JSON transport compatible with Telegram/Bale Bot APIs."""
+    """Small POST-JSON transport compatible with the Telegram Bot API."""
 
     def __init__(
         self,
@@ -106,7 +105,7 @@ def create_bot_api_transport(
 ) -> BotAPIHTTPTransport:
     """Create an explicitly requested transport using its dedicated secret."""
     if platform_id not in _PROVIDER_CONFIG:
-        raise ValueError("Only Telegram and Bale Bot API transports are supported")
+        raise ValueError("Only the Telegram Bot API transport is supported")
     source = os.environ if environ is None else environ
     token_name, base_url = _PROVIDER_CONFIG[platform_id]
     token = source.get(token_name, "")
@@ -122,7 +121,7 @@ def create_bot_api_transport(
 
 
 def bot_api_success(response: Any) -> bool:
-    """Telegram/Bale success predicate; malformed responses fail closed."""
+    """Telegram success predicate; malformed responses fail closed."""
     return isinstance(response, Mapping) and response.get("ok") is True
 
 
@@ -134,7 +133,7 @@ def create_registered_bot_api_adapter(
     session: Any = None,
     timeout: float = 35.0,
 ):
-    """Create one explicitly requested Telegram/Bale adapter via the registry.
+    """Create one explicitly requested Telegram adapter via the registry.
 
     This helper does not start polling. A caller must separately wire a
     platform-scoped worker and enable it after credentials and integration

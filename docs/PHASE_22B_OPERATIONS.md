@@ -28,7 +28,7 @@ It is an operational snapshot, not an activation approval.
 - Production remains Soroush-only. The multi-platform feature is isolated in draft PR #57 and has not been merged or deployed.
 - PR #57 head at the time of this checkpoint: `66d83d9b995a869e83ce3a4d2e8b739ab123ca5c`; its latest CI run `46410044595` passed both Unit Tests and PostgreSQL Integration.
 - The Soroush production parser on `main` does not currently enforce private-chat-only filtering. The PR branch now requires an explicit `private` chat type in the legacy Soroush `extract_message()` path and rejects group, supergroup, channel, channel-post, and unclassified envelopes; unit tests and PostgreSQL integration passed on commit `5f6d94e`. However, an authoritative Soroush Bot API update-schema reference or a captured sanitized private update has not yet been verified. Treat this as a fail-closed code change with a compatibility risk until the actual private update shape is confirmed. Do not merge/deploy this change to production before that verification and a post-change private `/start` smoke test.
-- Telegram and  adapters on the PR branch reject group, channel, and unclassified chats. Rubika accepts only private `b0` chat identifiers.
+- Telegram adapters on the PR branch reject group, channel, and unclassified chats. Rubika accepts only private `b0` chat identifiers.
 - Historical Render error logs include database-cleanup failures, queue items moved to dead-letter storage, and at least one uncertain-delivery quarantine before the latest deploy. The post-deploy error query was empty, but current dead-letter counts and their causes still require a database-level audit.
 - Live provider-backed tests have not been completed. Do not add provider tokens to source control or chat. Configure them only as encrypted host secrets when a controlled provider test is approved.
 - The Rubika Bot API v3 transport remains provisional until its official request/response contract is independently verified and a real-token smoke test succeeds.
@@ -48,7 +48,7 @@ Platform-scoped inbox, history, feedback, admin identity, queue and outbox
 storage are used by the opt-in workers. Soroush continues using its established
 legacy runtime path; no Soroush cutover is performed by this branch.
 
-## Telegram and  transport configuration
+## Telegram transport configuration
 
 The feature branch includes a `PlatformPoller`, outbox-aware
 `PlatformWorker`, exclusive per-platform runtime leases, a supervised
@@ -62,19 +62,19 @@ The supervisor owns poller/worker loops, bounded backoff, stop/join behavior,
 and polling-lease release. The opt-in startup path registers provider commands
 and starts only providers with configured tokens.
 
-The explicit transport factory reads only these environment variables:
+The Telegram transport factory reads only its own token environment variable:
 
 - Telegram token: `TELEGRAM_BOT_TOKEN`
 -  - Rubika Bot API v3 token: `RUBIKA_BOT_TOKEN`
 - Telegram private admin chat ID: `TELEGRAM_ADMIN_CHAT_ID`
 -  - Rubika private admin chat ID (must begin with `b0`): `RUBIKA_ADMIN_CHAT_ID`
 - Global activation switch: `NEPTON_MULTI_PLATFORM_ENABLED=1`
-- Independent provider selector: `NEPTON_ACTIVE_PLATFORMS=bale,telegram,rubika`
-- Legacy single-provider selector remains supported: `NEPTON_ACTIVE_PLATFORM=bale`
+- Independent provider selector: `NEPTON_ACTIVE_PLATFORMS=telegram,rubika`
+- Legacy single-provider selector remains supported: `NEPTON_ACTIVE_PLATFORM=telegram`
 
 Leave the activation switch unset (or set to `0`) to keep production
 Soroush-only. When enabled, `NEPTON_ACTIVE_PLATFORMS` may select any comma-separated
-combination of `bale`, `telegram`, and `rubika`; each provider is configured
+combination of `telegram` and `rubika`; each provider is configured
 and supervised independently. A missing token or provider initialization error
 skips only that provider and does not prevent the others from starting.
 For a cautious rollout, start with one provider, verify it, then add the next

@@ -68,6 +68,12 @@ class _MinimalStorage:
     def get_admin_chat_id(self, context):
         return None
 
+    def is_cancel_requested(self, context, queue_id):
+        return False
+
+    def cancel_item(self, context, queue_id, worker_id):
+        return False
+
     def set_admin_chat_id(self, context, chat_id):
         return True
 

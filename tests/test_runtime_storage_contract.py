@@ -148,8 +148,7 @@ class RuntimeStorageContractTests(unittest.TestCase):
                 self.db.rollback()
 
 
-if __name__ == "__main__":
-    unittest.main()
+
 
 
 class PlatformInboxAdapterTests(unittest.TestCase):
@@ -774,3 +773,7 @@ class PlatformInboxAdapterTests(unittest.TestCase):
             ("message-1","chat-1","hello","pending"),
         )
         self.assertEqual(get_platform_cursor(self.db,"rubika"),"provider-cursor-3")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -2,7 +2,7 @@
 
 The protocol defines the provider-independent boundary. PlatformInboxStorage
 implements it through platform_storage's SQLite/PostgreSQL primitives and is
-used only by the explicitly enabled Telegram, Bale, and Rubika workers. The
+used only by the explicitly enabled Telegram and Rubika workers. The
 legacy Soroush queue/outbox remains on its existing runtime path.
 """
 from __future__ import annotations

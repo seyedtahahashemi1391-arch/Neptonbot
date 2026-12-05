@@ -2,7 +2,7 @@ import threading
 import unittest
 from contextlib import contextmanager
 
-from platform_runtime import PlatformRuntimeManager, resolve_active_platform
+from platform_runtime import PlatformRuntimeManager, resolve_active_platform, resolve_active_platforms
 
 
 class FakeAdapter:
@@ -38,8 +38,15 @@ class ActivePlatformResolutionTests(unittest.TestCase):
         self.assertEqual(resolve_active_platform(" BALE "), "bale")
         self.assertEqual(resolve_active_platform("Telegram"), "telegram")
         self.assertEqual(resolve_active_platform("rubika"), "rubika")
+        self.assertEqual(resolve_active_platforms("telegram,bale"), ("telegram", "bale"))
+        self.assertEqual(resolve_active_platforms("RUBIKA, telegram"), ("telegram", "rubika"))
+        self.assertEqual(resolve_active_platforms(None), ())
         with self.assertRaises(ValueError):
             resolve_active_platform("telegram,bale")
+        with self.assertRaises(ValueError):
+            resolve_active_platforms("telegram,,bale")
+        with self.assertRaises(ValueError):
+            resolve_active_platforms("telegram,telegram")
         with self.assertRaises(ValueError):
             resolve_active_platform("soroush")
 

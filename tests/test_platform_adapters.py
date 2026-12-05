@@ -307,6 +307,8 @@ class RubikaAdapterTests(unittest.TestCase):
         }
         self.assertTrue(adapter.send_message("b0user", "شروع", markup))
         self.assertEqual(transport.calls[0][1]["chat_keypad_type"], "New")
+        self.assertFalse(transport.calls[0][1]["chat_keypad"]["one_time_keyboard"])
+        self.assertNotIn("on_time_keyboard", transport.calls[0][1]["chat_keypad"])
         self.assertEqual(
             transport.calls[0][1]["chat_keypad"]["rows"][0]["buttons"][0],
             {"id": "nepton-0-0", "type": "Simple", "button_text": "راهنما"},

@@ -1,12 +1,13 @@
 # Phase 22B platform integration notes
 
-## Latest feature-branch verification — 2026-12-02
+## Latest feature-branch verification — 2026-12-05
 
-- Current PR #57 head: `6737078b9d788b817bf9a9caa46b0d335cee63a2`. GitHub Actions run `46413278431` completed successfully: both `unit-tests` and `postgres-integration` concluded `success`.
-- The Soroush legacy parser and adapter now require an explicit `private` chat discriminator and reject `channel_post`, group, supergroup, channel, and unclassified envelopes. This is deliberately fail-closed; compatibility with the actual Soroush private-update envelope remains unverified and is a release blocker until a sanitized inbound sample or authoritative schema confirms it.
-- The earlier smoke test confirmed one private `/start` response but did not capture the raw inbound update. Do not treat that response as proof that the new strict parser is compatible with the provider's real payload.
-- The Telegram adapter rejects group, channel, and unclassified chats. Rubika accepts only private `b0` chat identifiers. Real provider-backed tests remain outstanding.
-- PR #57 is still a draft and is not deployed. Production remains on the separate `main` branch; no production code, runtime settings, credentials, or deployment were changed by this verification.
+- Current PR: #66, head `7576c6b94f5760d917409f7eee0635c4097884e5`; GitHub Actions run `47503697250` completed successfully on this head.
+- Both required CI jobs passed: `unit-tests` (246 tests) and `postgres-integration` (30 tests).
+- Regression coverage includes cancellation suppression during AI planning and the atomic boundary before provider delivery for Soroush, Telegram, and Rubika.
+- Bale is removed from the v1 runtime, provider configuration, registry, and release documentation. Remaining Bale strings in tests are negative assertions proving unsupported providers are rejected.
+- This is automated/mock and local PostgreSQL integration evidence. It does not replace credential-backed provider smoke tests or confirm the current Soroush inbound schema.
+- PR #66 remains a draft and is not deployed. Production remains on the separate `main` branch; no production code, runtime settings, credentials, or deployment were changed by this verification.
 
 ## Production verification checkpoint — 2026-11-30
 
@@ -130,7 +131,7 @@ private-chat smoke test is still mandatory before activation. Rubika must never 
 
 ## Current release checkpoint — 2026-12-05 (PR #66)
 
-- GitHub Actions run `47503601939` on PR head `42908b8527147da38b44afbccf5863dd261f842b`: Unit Tests and PostgreSQL Integration both passed.
+- GitHub Actions run `47503697250` on PR head `7576c6b94f5760d917409f7eee0635c4097884e5`: Unit Tests and PostgreSQL Integration both passed.
 - Unit tests: 246 passed, including Soroush, Telegram, and Rubika cancellation-suppression regressions at AI-planning and pre-send boundaries. PostgreSQL integration: 30 passed, including Soroush cancellation on PostgreSQL.
 - Reliability review fixed partial-startup cleanup in `PlatformRuntimeManager.start()`: an error starting a later thread now signals shutdown and joins already-started loops before propagating the error.
 - The implementation includes platform-scoped runtime, per-platform request quotas, owner-only diagnostics, and repaired test discovery. It remains a draft and is not production code.

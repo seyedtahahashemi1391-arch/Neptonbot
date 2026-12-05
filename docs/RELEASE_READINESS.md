@@ -13,7 +13,7 @@ Last reviewed: 2026-12-05
 
 PR #66: https://github.com/seyedtahahashemi1391-arch/Neptonbot/pull/66
 
-Current PR code head `bef910139c34ee0256891cd0c5cce15c72da6fc4` has passing CI. The latest commit `1658a6923e11bc21b9b315894076b0f7ff493b31` updates release documentation only.
+Current PR code head `b48e69db61fd00212b5b8e7e88fad80d3c6ec9d9` has passing CI.
 
 Implemented in the PR:
 - Independent Telegram and Rubika runtime alongside the existing Soroush runtime.
@@ -24,14 +24,15 @@ Implemented in the PR:
 - Provider startup requires its own bot token. Telegram also requires its owner/admin private-chat ID; Rubika may start in restricted bootstrap mode without an admin ID, with `/id` returning only the requesting private chat's own identifier. Rubika admin IDs must use the private-chat `b0` form.
 - Per-user/per-platform request throttling shared across Soroush and added platforms; default 10 requests per 60 seconds with bounded configuration.
 - Owner-only status/diagnostics panel without a chat-content viewer.
+- Durable `/cancel` suppression across Soroush, Telegram, and Rubika: the poller records cancellation against an active queue item; workers discard AI results and suppress unsent outbox parts. A provider send already in `sending` cannot be recalled, and the underlying AI request may finish in the background.
 - Test discovery repairs and PostgreSQL integration coverage.
 - Runtime startup rollback: partial thread-start failures now stop and join already-started platform loops before propagating the error.
 
 ## Verification
 
-- GitHub Actions run `47502073347` on earlier code head `bef910139c34ee0256891cd0c5cce15c72da6fc4`: both Unit Tests and PostgreSQL Integration completed successfully. A fresh run is required after the new cancellation-suppression commits.
-- Unit tests: 241 passed, including partial-startup rollback and safe Rubika `/id` bootstrap coverage.
-- PostgreSQL integration: passed, including inbox atomicity, worker lifecycle, quota, runtime lease, and concurrent worker coverage.
+- GitHub Actions run `47503410280` on code head `b48e69db61fd00212b5b8e7e88fad80d3c6ec9d9`: both required jobs completed successfully.
+- Unit tests: 246 passed, including cancellation during AI planning and cancellation at the atomic pre-send boundary.
+- PostgreSQL integration: 29 tests passed, including inbox atomicity, worker lifecycle, quotas, runtime leases, and concurrent worker claims.
 - Automated tests do not prove compatibility with live provider APIs or production readiness.
 
 ## Release blockers — do not bypass
@@ -41,7 +42,7 @@ Implemented in the PR:
 3. Confirm provider cursor and message identifier behavior with real responses, especially Rubika's opaque cursor.
 4. Verify the owner's private admin chat ID independently on each platform.
 5. Verify quota behavior under realistic traffic and ensure rejected requests do not cause excessive outbound replies.
-6. Implement and verify cancellation/suppression of an AI response already in progress. Current feedback `/cancel` does not prove in-flight AI cancellation.
+6. Verify the new durable `/cancel` suppression path in credential-backed live smoke tests. The AI provider request itself may finish in the background, but its result is discarded; a provider send already marked `sending` cannot be recalled.
 7. Configure Render's health-check path to `/health`. The endpoint is liveness-only; it does not prove database or provider readiness.
 8. Complete production-like backup/restore, alerting, and rollback tests.
 9. Rubika's official Bot API v3 endpoint, `offset_id` / `next_offset_id` cursor, `sendMessage` keypad fields, `setCommands` payload, and inbound update envelope have been cross-checked against https://rubika.ir/botapi and https://rubika.ir/botapi/methods. The adapter mappings are covered by mocked tests. The remaining Rubika blockers are configuring the owner ID via the restricted `/id` bootstrap and completing a real-token private-chat smoke test (receive, cursor advance, send, keypad, commands, restart/recovery). See `docs/PROVIDER_CONTRACTS.md`.

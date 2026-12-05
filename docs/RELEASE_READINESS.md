@@ -13,7 +13,7 @@ Last reviewed: 2026-12-05
 
 PR #66: https://github.com/seyedtahahashemi1391-arch/Neptonbot/pull/66
 
-Latest code commit verified: `409699720124ac58892dd4f8a3790720011c018b` (PR #66 remains based on main commit `28bd4e782409acf2c76e3f7128aa49369e5d3465`).
+Latest pre-removal code baseline: `409699720124ac58892dd4f8a3790720011c018b`. Bale-removal changes are newer and require a fresh CI run on the current PR head.
 
 Implemented in the PR:
 - Independent Telegram and Rubika runtime alongside the existing Soroush runtime.
@@ -29,7 +29,7 @@ Implemented in the PR:
 
 ## Verification
 
-- GitHub Actions run `47498596111` on code commit `409699720124ac58892dd4f8a3790720011c018b`: both required jobs completed successfully.
+- GitHub Actions run `47498596111` passed on the pre-removal baseline. A fresh run on the current PR head is required.
 - Unit tests: 241 passed, including the partial-startup rollback regression test.
 - PostgreSQL integration: passed, including inbox atomicity, worker lifecycle, quota, runtime lease, and concurrent worker coverage.
 - Automated tests do not prove compatibility with live provider APIs or production readiness.
@@ -37,7 +37,7 @@ Implemented in the PR:
 ## Release blockers — do not bypass
 
 1. Obtain and validate a sanitized real private inbound update from Soroush Plus, or an authoritative provider schema. Third-party client models are corroborating evidence, not an official contract.
-2. Run credential-backed private-chat smoke tests for all four providers: receive, normalize, queue, reply, command registration, duplicate suppression, restart, and recovery.
+2. Run credential-backed private-chat smoke tests for all three v1 platforms: receive, normalize, queue, reply, command registration, duplicate suppression, restart, and recovery.
 3. Confirm provider cursor and message identifier behavior with real responses, especially Rubika's opaque cursor.
 4. Verify the owner's private admin chat ID independently on each platform.
 5. Verify quota behavior under realistic traffic and ensure rejected requests do not cause excessive outbound replies.

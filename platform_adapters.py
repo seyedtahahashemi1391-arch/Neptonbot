@@ -363,7 +363,7 @@ class RubikaAdapter:
                 payload["chat_keypad"] = {
                     "rows": native_rows,
                     "resize_keyboard": bool(reply_markup.get("resize_keyboard", True)),
-                    "on_time_keyboard": bool(reply_markup.get("one_time_keyboard", False)),
+                    "one_time_keyboard": bool(reply_markup.get("one_time_keyboard", False)),
                 }
                 payload["chat_keypad_type"] = "New"
             else:

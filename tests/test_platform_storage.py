@@ -434,8 +434,7 @@ class PlatformStorageTests(unittest.TestCase):
         self.assertFalse(report["ok"])
         self.assertIn("conversation_history_mismatch", report["blockers"])
 
-if __name__ == "__main__":
-    unittest.main()
+
 
 
     def test_inbox_batch_enqueues_only_new_message_updates_atomically(self):
@@ -484,3 +483,7 @@ if __name__ == "__main__":
             SELECT COUNT(*) AS n FROM platform_message_queue
             WHERE platform_id='rubika'
         """).fetchone()["n"], 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from tools import autopilot_agent
-from tools.autopilot_agent import allowed, ask, validate, validate_workspace_paths
+from tools.autopilot_agent import PatchApplyError, allowed, ask, request_valid_patch, validate, validate_workspace_paths
 
 
 class AutoPilotPathAllowlistTests(unittest.TestCase):
@@ -74,6 +74,38 @@ class AutoPilotPathAllowlistTests(unittest.TestCase):
             validate(patch_text)
 
 
+class AutoPilotPatchRepairTests(unittest.TestCase):
+    @patch("tools.autopilot_agent.validate")
+    @patch("tools.autopilot_agent.ask")
+    def test_retries_once_only_for_patch_context_failure(self, mocked_ask, mocked_validate):
+        mocked_ask.side_effect = [
+            {"summary": "First attempt", "patch": "diff --git a/bot.py b/bot.py"},
+            {"summary": "Repaired patch", "patch": "diff --git a/bot.py b/bot.py"},
+        ]
+        mocked_validate.side_effect = [PatchApplyError("hunk context mismatch"), None]
+
+        result = request_valid_patch("task policy", "exact source")
+
+        self.assertEqual(result["summary"], "Repaired patch")
+        self.assertEqual(mocked_ask.call_count, 2)
+        repair_prompt = mocked_ask.call_args.args[0]
+        self.assertIn("one attempt only", repair_prompt)
+        self.assertIn("hunk context mismatch", repair_prompt)
+        mocked_validate.assert_has_calls([
+            unittest.mock.call("diff --git a/bot.py b/bot.py"),
+            unittest.mock.call("diff --git a/bot.py b/bot.py"),
+        ])
+
+    @patch("tools.autopilot_agent.validate", side_effect=RuntimeError("prohibited path"))
+    @patch("tools.autopilot_agent.ask", return_value={
+        "summary": "Unsafe attempt", "patch": "diff --git a/.github/x b/.github/x"
+    })
+    def test_does_not_retry_policy_validation_failures(self, mocked_ask, _mocked_validate):
+        with self.assertRaisesRegex(RuntimeError, "prohibited path"):
+            request_valid_patch("task policy", "exact source")
+        mocked_ask.assert_called_once()
+
+
 class AutoPilotCloudflareRequestTests(unittest.TestCase):
     def setUp(self):
         self.account = patch.object(autopilot_agent, "ACCOUNT", "test-account")
@@ -118,6 +150,38 @@ class AutoPilotCloudflareRequestTests(unittest.TestCase):
             "https://example.invalid", 401, "Unauthorized", hdrs=None, fp=None
         )
         with self.assertRaisesRegex(RuntimeError, "HTTP 401"):
+            ask("Improve tests", "source context")
+
+    @patch("tools.autopilot_agent.urllib.request.urlopen")
+    def test_invalid_content_reports_only_sanitized_shape(self, urlopen):
+        response = MagicMock()
+        response.__enter__.return_value = response
+        response.read.return_value = json.dumps({
+            "id": "secret-response-id",
+            "choices": [{"message": {"content": None}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 12, "completion_tokens": 3},
+        }).encode("utf-8")
+        urlopen.return_value = response
+
+        with self.assertRaisesRegex(RuntimeError, "content_type.*NoneType") as caught:
+            ask("Improve tests", "source context")
+
+        message = str(caught.exception)
+        self.assertIn('"choices_count": 1', message)
+        self.assertIn('"finish_reason": "stop"', message)
+        self.assertNotIn("secret-response-id", message)
+        self.assertNotIn("prompt_tokens", message)
+        self.assertNotIn("usage_keys", message)
+        self.assertNotIn("source context", message)
+
+    @patch("tools.autopilot_agent.urllib.request.urlopen")
+    def test_missing_choices_reports_response_shape(self, urlopen):
+        response = MagicMock()
+        response.__enter__.return_value = response
+        response.read.return_value = json.dumps({"result": {"status": "ok"}}).encode("utf-8")
+        urlopen.return_value = response
+
+        with self.assertRaisesRegex(RuntimeError, "choices_type.*NoneType"):
             ask("Improve tests", "source context")
 
     @patch("tools.autopilot_agent.urllib.request.urlopen")

@@ -606,6 +606,11 @@ def persist_platform_response_plan(
             WHERE platform_id = ? AND platform_queue_id = ?
               AND status = 'processing' AND locked_by = ?
               AND response_plan IS NULL
+              AND NOT EXISTS (
+                  SELECT 1 FROM platform_cancel_requests c
+                  WHERE c.platform_id = platform_message_queue.platform_id
+                    AND c.platform_queue_id = platform_message_queue.platform_queue_id
+              )
         """, (
             serialized, history_user, history_assistant,
             1 if clear_history else 0, feedback_action, float(lease_until),
@@ -681,12 +686,21 @@ def transition_platform_delivery(
         last_error = None
 
     attempts_sql = ", attempts = attempts + 1" if (expected_status, new_status) == ("pending", "sending") else ""
+    cancel_guard = ""
+    if (expected_status, new_status) == ("pending", "sending"):
+        cancel_guard = """
+            AND NOT EXISTS (
+                SELECT 1 FROM platform_cancel_requests c
+                WHERE c.platform_id = platform_delivery_outbox.platform_id
+                  AND c.platform_queue_id = platform_delivery_outbox.platform_queue_id
+            )
+        """
     if _has_open_transaction(db):
         changed = db.execute(f"""
             UPDATE platform_delivery_outbox
             SET status = ?, updated_at = ?, last_error = ?{attempts_sql}
             WHERE platform_id = ? AND platform_queue_id = ?
-              AND response_index = ? AND status = ?
+              AND response_index = ? AND status = ?{cancel_guard}
         """, (
             new_status, now, last_error, platform_id, queue_id,
             response_index, expected_status,
@@ -697,7 +711,7 @@ def transition_platform_delivery(
                 UPDATE platform_delivery_outbox
                 SET status = ?, updated_at = ?, last_error = ?{attempts_sql}
                 WHERE platform_id = ? AND platform_queue_id = ?
-                  AND response_index = ? AND status = ?
+                  AND response_index = ? AND status = ?{cancel_guard}
             """, (
                 new_status, now, last_error, platform_id, queue_id,
                 response_index, expected_status,
@@ -759,6 +773,75 @@ def advance_platform_response(
 
 
 
+def is_platform_cancel_requested(
+    db: Any, platform_id: str, queue_id: str | int
+) -> bool:
+    platform_id = _platform_id(platform_id)
+    queue_id = _platform_queue_id(queue_id)
+    row = db.execute("""
+        SELECT 1 FROM platform_cancel_requests
+        WHERE platform_id = ? AND platform_queue_id = ?
+    """, (platform_id, queue_id)).fetchone()
+    return row is not None
+
+
+def cancel_platform_item(
+    db: Any, platform_id: str, queue_id: str | int, worker_id: str
+) -> bool:
+    """Suppress a cancelled in-flight response unless a provider send is ambiguous."""
+    platform_id = _platform_id(platform_id)
+    queue_id = _platform_queue_id(queue_id)
+    if not isinstance(worker_id, str) or not worker_id or len(worker_id) > 256:
+        raise ValueError("worker_id must contain 1..256 characters")
+    with platform_transaction(db):
+        suffix = " FOR UPDATE" if getattr(db, "is_postgres", False) else ""
+        row = db.execute("""
+            SELECT response_plan FROM platform_message_queue
+            WHERE platform_id = ? AND platform_queue_id = ?
+              AND status = 'processing' AND locked_by = ?
+        """ + suffix, (platform_id, queue_id, worker_id)).fetchone()
+        if row is None or not is_platform_cancel_requested(db, platform_id, queue_id):
+            return False
+        ambiguous = db.execute("""
+            SELECT 1 FROM platform_delivery_outbox
+            WHERE platform_id = ? AND platform_queue_id = ?
+              AND status IN ('sending', 'uncertain')
+            LIMIT 1
+        """, (platform_id, queue_id)).fetchone()
+        if ambiguous is not None:
+            return False
+        if row["response_plan"] is None:
+            db.execute("""
+                DELETE FROM platform_message_queue
+                WHERE platform_id = ? AND platform_queue_id = ?
+                  AND status = 'processing' AND locked_by = ?
+            """, (platform_id, queue_id, worker_id))
+            db.execute("""
+                DELETE FROM platform_cancel_requests
+                WHERE platform_id = ? AND platform_queue_id = ?
+            """, (platform_id, queue_id))
+            return True
+        try:
+            plan = json.loads(row["response_plan"])
+        except (TypeError, ValueError) as exc:
+            raise RuntimeError("Stored platform response plan is invalid JSON") from exc
+        if not isinstance(plan, list):
+            raise RuntimeError("Stored platform response plan is not a list")
+        db.execute("""
+            UPDATE platform_delivery_outbox
+            SET status = 'cancelled', updated_at = ?,
+                last_error = 'suppressed by private-chat /cancel request'
+            WHERE platform_id = ? AND platform_queue_id = ? AND status = 'pending'
+        """, (time.time(), platform_id, queue_id))
+        db.execute("""
+            UPDATE platform_message_queue
+            SET response_index = ?
+            WHERE platform_id = ? AND platform_queue_id = ?
+              AND status = 'processing' AND locked_by = ?
+        """, (len(plan), platform_id, queue_id, worker_id))
+        return True
+
+
 def complete_platform_item(
     db: Any, platform_id: str, queue_id: str | int, worker_id: str
 ) -> bool:
@@ -777,6 +860,10 @@ def complete_platform_item(
         (platform_id, queue_id, worker_id)).fetchone()
         if row is None or row["response_plan"] is None:
             return False
+        cancelled = db.execute("""
+            SELECT 1 FROM platform_cancel_requests
+            WHERE platform_id = ? AND platform_queue_id = ?
+        """, (platform_id, queue_id)).fetchone() is not None
         try:
             plan = json.loads(row["response_plan"])
         except (TypeError, ValueError) as exc:
@@ -787,7 +874,7 @@ def complete_platform_item(
             return False
         pending = db.execute("""
             SELECT COUNT(*) AS n FROM platform_delivery_outbox
-            WHERE platform_id = ? AND platform_queue_id = ? AND status <> 'sent'
+            WHERE platform_id = ? AND platform_queue_id = ? AND status NOT IN ('sent', 'cancelled')
         """, (platform_id, queue_id)).fetchone()["n"]
         total = db.execute("""
             SELECT COUNT(*) AS n FROM platform_delivery_outbox
@@ -798,12 +885,12 @@ def complete_platform_item(
 
         chat_id = _chat_id(row["platform_chat_id"])
         now = time.time()
-        if row["clear_history"]:
+        if not cancelled and row["clear_history"]:
             db.execute("""
                 DELETE FROM platform_conversation_history
                 WHERE platform_id = ? AND platform_chat_id = ?
             """, (platform_id, chat_id))
-        elif row["history_user"] is not None and row["history_assistant"] is not None:
+        elif not cancelled and row["history_user"] is not None and row["history_assistant"] is not None:
             db.executemany("""
                 INSERT INTO platform_conversation_history(
                     platform_id, platform_chat_id, entry_id, role, content, created_at
@@ -823,11 +910,15 @@ def complete_platform_item(
                   )
             """, (platform_id, chat_id, platform_id, chat_id, PLATFORM_MAX_HISTORY_MESSAGES))
 
-        if row["feedback_action"] == "set":
+        if not cancelled and row["feedback_action"] == "set":
             set_platform_feedback_pending(db, platform_id, chat_id, True)
-        elif row["feedback_action"] == "clear":
+        elif not cancelled and row["feedback_action"] == "clear":
             set_platform_feedback_pending(db, platform_id, chat_id, False)
 
+        db.execute("""
+            DELETE FROM platform_cancel_requests
+            WHERE platform_id = ? AND platform_queue_id = ?
+        """, (platform_id, queue_id))
         db.execute("""
             DELETE FROM platform_message_queue
             WHERE platform_id = ? AND platform_queue_id = ?
@@ -1013,6 +1104,25 @@ def persist_platform_inbox_batch(
                         platform_id, str(update_id), str(update_id), chat_id,
                         message_text, processed_at,
                     ))
+                    command = message_text.strip().split(maxsplit=1)[0].split("@", 1)[0].lower() if message_text.strip() else ""
+                    if command == "/cancel":
+                        active = db.execute("""
+                            SELECT platform_queue_id
+                            FROM platform_message_queue
+                            WHERE platform_id = ? AND platform_chat_id = ?
+                              AND status = 'processing'
+                            ORDER BY queued_at DESC, LENGTH(platform_queue_id) DESC,
+                                     platform_queue_id DESC
+                            LIMIT 1
+                        """, (platform_id, chat_id)).fetchone()
+                        if active is not None:
+                            db.execute("""
+                                INSERT INTO platform_cancel_requests(
+                                    platform_id, platform_queue_id, requested_at
+                                ) VALUES(?, ?, ?)
+                                ON CONFLICT(platform_id, platform_queue_id)
+                                DO UPDATE SET requested_at = excluded.requested_at
+                            """, (platform_id, str(active["platform_queue_id"]), processed_at))
         set_platform_cursor(db, platform_id, next_cursor, float(updated_at))
     return inserted
 
@@ -1107,6 +1217,14 @@ def initialize_platform_delivery_storage(db: Any) -> None:
     db.execute("""
         CREATE INDEX IF NOT EXISTS idx_platform_queue_chat
         ON platform_message_queue(platform_id, platform_chat_id, platform_queue_id)
+    """)
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS platform_cancel_requests (
+            platform_id TEXT NOT NULL,
+            platform_queue_id TEXT NOT NULL,
+            requested_at DOUBLE PRECISION NOT NULL,
+            PRIMARY KEY(platform_id, platform_queue_id)
+        )
     """)
     db.execute("""
         CREATE TABLE IF NOT EXISTS platform_delivery_outbox (

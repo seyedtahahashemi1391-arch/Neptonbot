@@ -15,7 +15,7 @@ PR #66: https://github.com/seyedtahahashemi1391-arch/Neptonbot/pull/66
 
 Application-code checkpoint `ece31e85490bfc8f7553e79d837c28ca047935d6` was verified by GitHub Actions run `47533266591`: both `unit-tests` and `postgres-integration` completed successfully. This checkpoint includes the current multi-platform runtime and cancellation changes.
 
-The exact current PR head `e5e0568820b4e87ff9d644b1ea40156f141ddf92` was subsequently verified by run `47533819690`; both required jobs passed. The two commits between these checkpoints are documentation-only.
+The preceding PR head `e5e0568820b4e87ff9d644b1ea40156f141ddf92` was verified by run `47533819690`; both required jobs passed. The current PR head is `c95fdcf71c5f4a8793194a828a25862fddacafba`, which contains documentation-only commits after that successful run. A fresh CI run on the current head has not yet been confirmed.
 
 Implemented in the PR:
 - Independent Telegram and Rubika runtime alongside the existing Soroush runtime.

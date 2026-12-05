@@ -3590,7 +3590,11 @@ def process_feedback_message(chat_id, text):
                 "feedback_action": "clear",
             }
         return {
-            "responses": [(chat_id, "در حال حاضر در مرحلهٔ ارسال نظر نیستی.")],
+            "responses": [(
+                chat_id,
+                "درخواست لغو بررسی شد. اگر پاسخ هنوز در حال تولید بود، ارسال آن متوقف می‌شود؛ "
+                "پیامی که قبلاً به سرویس پیام‌رسان تحویل شده باشد قابل بازگردانی نیست.",
+            )],
             "feedback_action": None,
         }
     if command == FEEDBACK_COMMAND or normalized in {
@@ -4103,6 +4107,9 @@ def _process_claimed_item_impl(item, worker_id):
         return
 
     message_id = item["id"]
+    if db_cancel_message(message_id, worker_id):
+        db_finish_message(message_id, worker_id)
+        return
     queue_age_ms = max(0.0, (time.time() - float(item.get("queued_at") or time.time())) * 1000)
     logger.info("TIMING queue_wait_ms=%.0f", queue_age_ms)
 
@@ -4115,7 +4122,16 @@ def _process_claimed_item_impl(item, worker_id):
         )
         result = _platform_rate_limit_result(item["chat_id"], rate_decision)
         if result is None:
-            result = build_response_plan(item["chat_id"], item["message_text"])
+            try:
+                result = build_response_plan(item["chat_id"], item["message_text"])
+            except Exception:
+                if db_cancel_message(message_id, worker_id):
+                    db_finish_message(message_id, worker_id)
+                    return
+                raise
+        if db_cancel_message(message_id, worker_id):
+            db_finish_message(message_id, worker_id)
+            return
         plan = flatten_response_plan(
             result["responses"], reply_markup=result.get("reply_markup")
         )
@@ -4127,6 +4143,9 @@ def _process_claimed_item_impl(item, worker_id):
             feedback_action=result.get("feedback_action"),
         )
         if not saved:
+            if db_cancel_message(message_id, worker_id):
+                db_finish_message(message_id, worker_id)
+                return
             raise RuntimeError("Could not persist response plan or worker lease was lost")
         response_index = 0
     else:
@@ -4140,6 +4159,9 @@ def _process_claimed_item_impl(item, worker_id):
         raise RuntimeError("Stored response plan or response cursor is invalid")
 
     while response_index < len(plan):
+        if db_cancel_message(message_id, worker_id):
+            db_finish_message(message_id, worker_id)
+            return
         # The lease can be lost while an external send is in flight. Record
         # that send's outcome, then stop before starting the next response.
         if _runtime_lease_lost.is_set():
@@ -4176,6 +4198,9 @@ def _process_claimed_item_impl(item, worker_id):
             )
         if delivery["status"] != "sent":
             if not db_mark_delivery_sending(message_id, response_index):
+                if db_cancel_message(message_id, worker_id):
+                    db_finish_message(message_id, worker_id)
+                    return
                 raise RuntimeError("Could not claim durable outbox delivery")
             try:
                 send_one_message(

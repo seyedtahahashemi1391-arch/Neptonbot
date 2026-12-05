@@ -987,6 +987,26 @@ def db_enqueue_updates(prepared_updates, next_offset):
             str(next_offset) if next_offset is not None else None,
             now,
         )
+        for _update_id, chat_id, message_text in unique_updates:
+            token = message_text.strip().split(maxsplit=1)[0].split("@", 1)[0].lower() if message_text.strip() else ""
+            if token == "/cancel":
+                active = db.execute("""
+                    SELECT platform_queue_id
+                    FROM platform_message_queue
+                    WHERE platform_id='soroush' AND platform_chat_id=?
+                      AND status='processing'
+                    ORDER BY queued_at DESC, LENGTH(platform_queue_id) DESC,
+                             platform_queue_id DESC
+                    LIMIT 1
+                """, (chat_id,)).fetchone()
+                if active is not None:
+                    db.execute("""
+                        INSERT INTO platform_cancel_requests(
+                            platform_id, platform_queue_id, requested_at
+                        ) VALUES('soroush', ?, ?)
+                        ON CONFLICT(platform_id, platform_queue_id)
+                        DO UPDATE SET requested_at=excluded.requested_at
+                    """, (str(active["platform_queue_id"]), now))
         db.commit()
 
     if unique_updates:
@@ -1091,6 +1111,11 @@ def db_renew_lease(message_id, worker_id):
             UPDATE message_queue
             SET lease_until = ?
             WHERE id = ? AND status = 'processing' AND locked_by = ?
+              AND NOT EXISTS (
+                  SELECT 1 FROM platform_cancel_requests c
+                  WHERE c.platform_id='soroush'
+                    AND c.platform_queue_id=CAST(message_queue.id AS TEXT)
+              )
         """, (lease_until, message_id, worker_id)).rowcount
         if changed != 1:
             db.commit()
@@ -1182,6 +1207,11 @@ def db_prepare_response_plan(
               AND status = 'processing'
               AND locked_by = ?
               AND response_plan IS NULL
+              AND NOT EXISTS (
+                  SELECT 1 FROM platform_cancel_requests c
+                  WHERE c.platform_id='soroush'
+                    AND c.platform_queue_id=platform_message_queue.platform_queue_id
+              )
         """, (
             serialized,
             history_user,
@@ -1236,7 +1266,12 @@ def db_mark_delivery_sending(message_id, response_index):
             SET status = 'sending', attempts = attempts + 1,
                 updated_at = ?, last_error = NULL
             WHERE queue_id = ? AND response_index = ? AND status = 'pending'
-        """, (now, message_id, response_index)).rowcount
+              AND NOT EXISTS (
+                  SELECT 1 FROM platform_cancel_requests c
+                  WHERE c.platform_id='soroush'
+                    AND c.platform_queue_id=CAST(? AS TEXT)
+              )
+        """, (now, message_id, response_index, message_id)).rowcount
         if changed != 1:
             db.commit()
             return False
@@ -1246,6 +1281,11 @@ def db_mark_delivery_sending(message_id, response_index):
                 updated_at = ?, last_error = NULL
             WHERE platform_id='soroush' AND platform_queue_id = ?
               AND response_index = ? AND status = 'pending'
+              AND NOT EXISTS (
+                  SELECT 1 FROM platform_cancel_requests c
+                  WHERE c.platform_id='soroush'
+                    AND c.platform_queue_id=platform_delivery_outbox.platform_queue_id
+              )
         """, (now, str(message_id), response_index)).rowcount
         if shadow_changed != 1:
             db.rollback()
@@ -1386,6 +1426,81 @@ def db_advance_response(message_id, worker_id, expected_index):
     return True
 
 
+def db_cancel_message(message_id, worker_id):
+    """Suppress a Soroush response on both legacy and platform shadow queues."""
+    with db_connect() as db:
+        db.execute("BEGIN" if USE_POSTGRES else "BEGIN IMMEDIATE")
+        suffix = " FOR UPDATE" if USE_POSTGRES else ""
+        row = db.execute("""
+            SELECT * FROM message_queue
+            WHERE id=? AND status='processing' AND locked_by=?
+        """ + suffix, (message_id, worker_id)).fetchone()
+        shadow = db.execute("""
+            SELECT * FROM platform_message_queue
+            WHERE platform_id='soroush' AND platform_queue_id=?
+              AND status='processing' AND locked_by=?
+        """ + suffix, (str(message_id), worker_id)).fetchone()
+        marker = db.execute("""
+            SELECT 1 FROM platform_cancel_requests
+            WHERE platform_id='soroush' AND platform_queue_id=?
+        """, (str(message_id),)).fetchone()
+        if row is None or shadow is None or marker is None:
+            db.commit()
+            return False
+        ambiguous = db.execute("""
+            SELECT 1 FROM delivery_outbox
+            WHERE queue_id=? AND status IN ('sending', 'uncertain')
+            LIMIT 1
+        """, (message_id,)).fetchone()
+        if ambiguous is not None:
+            db.commit()
+            return False
+        if row["response_plan"] is None:
+            db.execute("DELETE FROM message_queue WHERE id=?", (message_id,))
+            db.execute("""
+                DELETE FROM platform_message_queue
+                WHERE platform_id='soroush' AND platform_queue_id=?
+            """, (str(message_id),))
+            db.execute("""
+                DELETE FROM platform_cancel_requests
+                WHERE platform_id='soroush' AND platform_queue_id=?
+            """, (str(message_id),))
+            db.commit()
+            return True
+        try:
+            plan = json.loads(row["response_plan"])
+            shadow_plan = json.loads(shadow["response_plan"] or "[]")
+        except (TypeError, ValueError) as exc:
+            db.rollback()
+            raise RuntimeError("Stored response plan is invalid JSON") from exc
+        if not isinstance(plan, list) or shadow_plan != plan:
+            db.rollback()
+            raise RuntimeError("Legacy/platform response plan mismatch during cancellation")
+        db.execute("""
+            UPDATE delivery_outbox
+            SET status='cancelled', updated_at=?,
+                last_error='suppressed by private-chat /cancel request'
+            WHERE queue_id=? AND status='pending'
+        """, (time.time(), message_id))
+        db.execute("""
+            UPDATE platform_delivery_outbox
+            SET status='cancelled', updated_at=?,
+                last_error='suppressed by private-chat /cancel request'
+            WHERE platform_id='soroush' AND platform_queue_id=? AND status='pending'
+        """, (time.time(), str(message_id)))
+        db.execute("""
+            UPDATE message_queue SET response_index=?
+            WHERE id=? AND status='processing' AND locked_by=?
+        """, (len(plan), message_id, worker_id))
+        db.execute("""
+            UPDATE platform_message_queue SET response_index=?
+            WHERE platform_id='soroush' AND platform_queue_id=?
+              AND status='processing' AND locked_by=?
+        """, (len(plan), str(message_id), worker_id))
+        db.commit()
+        return True
+
+
 def db_finish_message(message_id, worker_id):
     with db_connect() as db:
         db.execute("BEGIN" if USE_POSTGRES else "BEGIN IMMEDIATE")
@@ -1396,6 +1511,10 @@ def db_finish_message(message_id, worker_id):
         if row is None:
             db.rollback()
             return False
+        cancelled = db.execute("""
+            SELECT 1 FROM platform_cancel_requests
+            WHERE platform_id='soroush' AND platform_queue_id=?
+        """, (str(message_id),)).fetchone() is not None
         shadow = db.execute("""
             SELECT * FROM platform_message_queue
             WHERE platform_id='soroush' AND platform_queue_id=?
@@ -1421,7 +1540,7 @@ def db_finish_message(message_id, worker_id):
 
         legacy_receipts = db.execute("""
             SELECT COUNT(*) AS total,
-                   SUM(CASE WHEN status='sent' THEN 1 ELSE 0 END) AS sent
+                   SUM(CASE WHEN status IN ('sent', 'cancelled') THEN 1 ELSE 0 END) AS sent
             FROM delivery_outbox WHERE queue_id=?
         """, (message_id,)).fetchone()
         shadow_receipts = db.execute("""
@@ -1440,9 +1559,9 @@ def db_finish_message(message_id, worker_id):
             return False
 
         chat_id = row["chat_id"]
-        if row["clear_history"]:
+        if not cancelled and row["clear_history"]:
             db.execute("DELETE FROM conversation_history WHERE chat_id = ?", (chat_id,))
-        elif row["history_user"] is not None and row["history_assistant"] is not None:
+        elif not cancelled and row["history_user"] is not None and row["history_assistant"] is not None:
             now = time.time()
             db.executemany("""
                 INSERT INTO conversation_history(chat_id, role, content, created_at)
@@ -1459,7 +1578,7 @@ def db_finish_message(message_id, worker_id):
                 )
             """, (chat_id, chat_id, MAX_HISTORY_MESSAGES))
 
-        if row["feedback_action"] == "set":
+        if not cancelled and row["feedback_action"] == "set":
             db.execute(
                 "INSERT INTO feedback_pending(chat_id) VALUES(?) ON CONFLICT(chat_id) DO NOTHING",
                 (chat_id,),
@@ -1469,7 +1588,7 @@ def db_finish_message(message_id, worker_id):
                 VALUES('soroush', ?)
                 ON CONFLICT(platform_id, platform_chat_id) DO NOTHING
             """, (chat_id,))
-        elif row["feedback_action"] == "clear":
+        elif not cancelled and row["feedback_action"] == "clear":
             db.execute("DELETE FROM feedback_pending WHERE chat_id = ?", (chat_id,))
             db.execute("""
                 DELETE FROM platform_feedback_pending
@@ -1490,6 +1609,10 @@ def db_finish_message(message_id, worker_id):
             FROM conversation_history WHERE chat_id=?
         """, (chat_id,))
 
+        db.execute("""
+            DELETE FROM platform_cancel_requests
+            WHERE platform_id='soroush' AND platform_queue_id=?
+        """, (str(message_id),))
         db.execute("DELETE FROM message_queue WHERE id = ?", (message_id,))
         shadow_deleted = db.execute("""
             DELETE FROM platform_message_queue
@@ -1585,6 +1708,10 @@ def db_dead_letter(message_id, worker_id, reason):
             row["chat_id"], row["message_text"], row["response_plan"],
             row["response_index"], attempts, last_error, failed_at,
         ))
+        db.execute("""
+            DELETE FROM platform_cancel_requests
+            WHERE platform_id='soroush' AND platform_queue_id=?
+        """, (str(message_id),))
         db.execute("DELETE FROM message_queue WHERE id = ?", (message_id,))
         shadow_deleted = db.execute("""
             DELETE FROM platform_message_queue

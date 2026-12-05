@@ -24,14 +24,29 @@ logger = logging.getLogger(__name__)
 SUPPORTED_EXTERNAL_PLATFORMS = frozenset({"telegram", "bale", "rubika"})
 
 
-def resolve_active_platform(value: str | None) -> str | None:
-    """Resolve exactly one external provider for a staged rollout."""
+def resolve_active_platforms(value: str | None) -> tuple[str, ...]:
+    """Resolve a comma-separated set of independently enabled providers."""
     if value is None or not str(value).strip():
-        return None
-    normalized = str(value).strip().lower()
-    if normalized not in SUPPORTED_EXTERNAL_PLATFORMS:
-        raise ValueError("NEPTON_ACTIVE_PLATFORM must be telegram, bale, or rubika")
-    return normalized
+        return ()
+    raw_parts = str(value).split(",")
+    if any(not part.strip() for part in raw_parts):
+        raise ValueError("NEPTON_ACTIVE_PLATFORMS contains an empty provider")
+    selected = [part.strip().lower() for part in raw_parts]
+    if len(set(selected)) != len(selected):
+        raise ValueError("NEPTON_ACTIVE_PLATFORMS contains duplicate providers")
+    unknown = set(selected) - SUPPORTED_EXTERNAL_PLATFORMS
+    if unknown:
+        raise ValueError("NEPTON_ACTIVE_PLATFORMS supports only telegram, bale, and rubika")
+    # Stable ordering makes startup logs and tests deterministic.
+    return tuple(name for name in ("telegram", "bale", "rubika") if name in selected)
+
+
+def resolve_active_platform(value: str | None) -> str | None:
+    """Backward-compatible resolver for legacy single-provider configuration."""
+    selected = resolve_active_platforms(value)
+    if len(selected) > 1:
+        raise ValueError("NEPTON_ACTIVE_PLATFORM accepts exactly one provider")
+    return selected[0] if selected else None
 
 
 class PlatformRuntimeManager:

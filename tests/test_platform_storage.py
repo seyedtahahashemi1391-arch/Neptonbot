@@ -224,7 +224,7 @@ class PlatformStorageTests(unittest.TestCase):
             self.db, "telegram", "owner-b", 11.0, 5.0
         ))
         self.assertTrue(acquire_platform_runtime_lease(
-            self.db, "bale", "owner-c", 15.0, 5.0
+            self.db, "rubika", "owner-c", 15.0, 5.0
         ))
 
     def test_platform_runtime_lease_rejects_invalid_inputs(self):

@@ -94,6 +94,13 @@ MAX_MESSAGE_LENGTH = 3500
 MAX_PARALLEL_CHATS = _env_int("NEPTON_WORKERS", 3, 1, 8)
 MAX_QUEUED_MESSAGES = 1000
 
+PLATFORM_RATE_LIMIT_PER_MINUTE = _env_int(
+    "NEPTON_PLATFORM_RATE_LIMIT_PER_MINUTE", 10, 1, 120
+)
+PLATFORM_RATE_LIMIT_WINDOW_SECONDS = _env_int(
+    "NEPTON_PLATFORM_RATE_LIMIT_WINDOW_SECONDS", 60, 10, 3600
+)
+
 POLL_EMPTY_WAIT = _env_float("NEPTON_POLL_INTERVAL", 0.35, 0.20, 1.0)
 POLL_EMPTY_WAIT_MAX = _env_float("NEPTON_POLL_MAX_INTERVAL", 1.25, POLL_EMPTY_WAIT, 5.0)
 POLL_ERROR_BACKOFF_START = 2
@@ -3817,12 +3824,70 @@ def make_platform_plan_builder(platform_id):
     )
 
     def build(item, history):
+        chat_id = str(item["platform_chat_id"])
+        raw_text = item.get("message_text", "")
+        classification_text = raw_text if isinstance(raw_text, str) else ""
+        if classification_text.startswith(REPLY_CONTEXT_PREFIX):
+            try:
+                envelope = json.loads(classification_text[len(REPLY_CONTEXT_PREFIX):])
+                if isinstance(envelope, dict) and isinstance(envelope.get("text"), str):
+                    classification_text = envelope["text"]
+            except (TypeError, ValueError):
+                pass
+        command = classification_text.strip().split(maxsplit=1)[0].split("@", 1)[0].lower() if classification_text.strip() else ""
+        normalized = normalize_text(classification_text)
+        exempt_commands = {"/start", "/help", "/cancel", "/feedback", "/reset", "/admin"}
+        exempt_buttons = {
+            normalize_text("💡 ارسال نظر"),
+            normalize_text("❔ راهنما"),
+            normalize_text("📊 وضعیت پلتفرم"),
+            normalize_text("❔ راهنمای مدیریت"),
+        }
+        rate_decision = "allowed"
         with db_connect() as db:
             storage = PlatformInboxStorage(db)
             admin_chat_id = storage.get_admin_chat_id(context)
-            feedback_pending = storage.is_feedback_pending(
-                context, str(item["platform_chat_id"])
-            )
+            feedback_pending = storage.is_feedback_pending(context, chat_id)
+            if (
+                classification_text.strip()
+                and not feedback_pending
+                and command not in exempt_commands
+                and normalized not in exempt_buttons
+            ):
+                rate_decision = storage.consume_request_limit(
+                    context,
+                    chat_id,
+                    str(item["platform_queue_id"]),
+                    time.time(),
+                    PLATFORM_RATE_LIMIT_PER_MINUTE,
+                    PLATFORM_RATE_LIMIT_WINDOW_SECONDS,
+                )
+
+        if rate_decision == "notice":
+            return {
+                "response_plan": [{
+                    "chat_id": chat_id,
+                    "text": (
+                        f"⏳ برای جلوگیری از فشار روی سرویس، حداکثر "
+                        f"{PLATFORM_RATE_LIMIT_PER_MINUTE} درخواست در هر "
+                        f"{PLATFORM_RATE_LIMIT_WINDOW_SECONDS} ثانیه مجاز است. "
+                        "کمی بعد دوباره تلاش کن."
+                    ),
+                }],
+                "history_user": None,
+                "history_assistant": None,
+                "clear_history": False,
+                "feedback_action": None,
+            }
+        if rate_decision == "silent":
+            return {
+                "response_plan": [],
+                "history_user": None,
+                "history_assistant": None,
+                "clear_history": False,
+                "feedback_action": None,
+            }
+
         return core.build(
             item,
             history,

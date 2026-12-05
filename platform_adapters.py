@@ -503,9 +503,3 @@ class TelegramAdapter(_TelegramCompatibleAdapter):
     base_url = "https://api.telegram.org"
 
 
-class BaleAdapter(_TelegramCompatibleAdapter):
-    """Bale Bot API adapter; its core HTTP envelope is Telegram-compatible."""
-
-    platform_id = "bale"
-    base_url = "https://tapi.bale.ai"
-

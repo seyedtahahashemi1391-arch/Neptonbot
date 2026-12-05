@@ -57,6 +57,11 @@ class _MinimalStorage:
     def get_history(self, context, chat_id, limit):
         return []
 
+    def consume_request_limit(
+        self, context, chat_id, queue_id, now, max_requests, window_seconds
+    ):
+        return "allowed"
+
     def set_feedback_pending(self, context, chat_id, pending):
         return None
 

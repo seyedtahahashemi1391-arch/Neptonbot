@@ -9,7 +9,6 @@ from threading import RLock
 from typing import Any, Callable, Mapping
 
 from platform_adapters import (
-    BaleAdapter,
     PlatformAdapter,
     RubikaAdapter,
     SoroushPlusAdapter,
@@ -82,12 +81,6 @@ def build_default_registry() -> PlatformAdapterRegistry:
     registry.register(
         "telegram",
         lambda request, is_success, **options: TelegramAdapter(
-            request, is_success, **options
-        ),
-    )
-    registry.register(
-        "bale",
-        lambda request, is_success, **options: BaleAdapter(
             request, is_success, **options
         ),
     )

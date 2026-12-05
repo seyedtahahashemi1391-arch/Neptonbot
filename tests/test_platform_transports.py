@@ -53,19 +53,6 @@ class PlatformTransportTests(unittest.TestCase):
             )],
         )
 
-    def test_bale_uses_its_own_secret_and_endpoint(self):
-        session = FakeSession()
-        transport = create_bot_api_transport(
-            "bale",
-            environ={"BALE_BOT_TOKEN": "bale-secret"},
-            session=session,
-        )
-        transport("getUpdates", {"limit": 10})
-        self.assertEqual(
-            session.calls[0][0],
-            "https://tapi.bale.ai/botbale-secret/getUpdates",
-        )
-
     def test_missing_secret_fails_closed(self):
         with self.assertRaisesRegex(AdapterError, "TELEGRAM_BOT_TOKEN"):
             create_bot_api_transport("telegram", environ={})
@@ -158,12 +145,16 @@ class PlatformTransportTests(unittest.TestCase):
         session = FakeSession()
         adapter = create_registered_bot_api_adapter(
             build_default_registry(),
-            "bale",
-            environ={"BALE_BOT_TOKEN": "bale-secret"},
+            "telegram",
+            environ={"TELEGRAM_BOT_TOKEN": "telegram-secret"},
             session=session,
         )
-        self.assertEqual(adapter.platform_id, "bale")
+        self.assertEqual(adapter.platform_id, "telegram")
         self.assertEqual(session.calls, [])
+
+    def test_removed_bale_transport_is_rejected(self):
+        with self.assertRaises(ValueError):
+            create_bot_api_transport("bale", environ={"BALE_BOT_TOKEN": "unused"})
 
 
 if __name__ == "__main__":

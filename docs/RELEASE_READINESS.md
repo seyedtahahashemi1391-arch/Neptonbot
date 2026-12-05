@@ -21,7 +21,7 @@ Implemented in the PR:
 - Independent provider selection, with the legacy single-provider selector retained.
 - Platform-scoped durable inbox/outbox, deduplication, leases, retries, uncertain-delivery quarantine, and dead-letter handling.
 - Fail-closed private-chat normalization and platform-scoped private reply validation.
-- Provider startup requires both its own bot token and its owner/admin private-chat ID; Rubika admin IDs must use the private-chat `b0` form.
+- Provider startup requires its own bot token. Telegram also requires its owner/admin private-chat ID; Rubika may start in restricted bootstrap mode without an admin ID, with `/id` returning only the requesting private chat's own identifier. Rubika admin IDs must use the private-chat `b0` form.
 - Per-user/per-platform request throttling shared across Soroush and added platforms; default 10 requests per 60 seconds with bounded configuration.
 - Owner-only status/diagnostics panel without a chat-content viewer.
 - Test discovery repairs and PostgreSQL integration coverage.
@@ -30,7 +30,7 @@ Implemented in the PR:
 ## Verification
 
 - GitHub Actions run `47498596111` passed on the pre-removal baseline. A fresh run on the current PR head is required.
-- Unit tests: 241 passed, including the partial-startup rollback regression test.
+- Unit tests: 241 passed, including partial-startup rollback and safe Rubika `/id` bootstrap coverage.
 - PostgreSQL integration: passed, including inbox atomicity, worker lifecycle, quota, runtime lease, and concurrent worker coverage.
 - Automated tests do not prove compatibility with live provider APIs or production readiness.
 

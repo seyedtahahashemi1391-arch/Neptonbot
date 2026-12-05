@@ -43,7 +43,7 @@ Implemented in the PR:
 6. Implement and verify cancellation/suppression of an AI response already in progress. Current feedback `/cancel` does not prove in-flight AI cancellation.
 7. Configure Render's health-check path to `/health`. The endpoint is liveness-only; it does not prove database or provider readiness.
 8. Complete production-like backup/restore, alerting, and rollback tests.
-9. Confirm the Rubika Bot API v3 endpoint, payloads, response envelopes, command registration, and keypad behavior against authoritative provider documentation and a real private test bot.
+9. Rubika's official Bot API v3 endpoint, `offset_id` / `next_offset_id` cursor, `sendMessage` keypad fields, `setCommands` payload, and inbound update envelope have now been cross-checked against https://rubika.ir/botapi and https://rubika.ir/botapi/methods. The adapter mappings are covered by mocked tests. The remaining Rubika blocker is a real-token private-chat smoke test (receive, cursor advance, send, keypad, commands, restart/recovery). See `docs/PROVIDER_CONTRACTS.md`.
 
 ## Production checkpoint
 

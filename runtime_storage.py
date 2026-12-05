@@ -127,6 +127,12 @@ class PlatformRuntimeStorage(Protocol):
     ) -> Sequence[Mapping[str, Any]]:
         ...
 
+    def consume_request_limit(
+        self, context: PlatformRuntimeContext, chat_id: str,
+        queue_id: str, now: float, max_requests: int, window_seconds: float,
+    ) -> str:
+        ...
+
     def set_feedback_pending(
         self, context: PlatformRuntimeContext, chat_id: str, pending: bool
     ) -> None:
@@ -259,6 +265,19 @@ class PlatformInboxStorage:
         if not isinstance(context, PlatformRuntimeContext):
             raise TypeError("context must be a PlatformRuntimeContext")
         return get_platform_history(self._db, context.platform_id, chat_id, limit)
+
+    def consume_request_limit(
+        self, context: PlatformRuntimeContext, chat_id: str,
+        queue_id: str, now: float, max_requests: int, window_seconds: float,
+    ) -> str:
+        from platform_storage import consume_platform_request_limit
+
+        if not isinstance(context, PlatformRuntimeContext):
+            raise TypeError("context must be a PlatformRuntimeContext")
+        return consume_platform_request_limit(
+            self._db, context.platform_id, chat_id, queue_id,
+            now, max_requests, window_seconds,
+        )
 
     def set_feedback_pending(
         self, context: PlatformRuntimeContext, chat_id: str, pending: bool

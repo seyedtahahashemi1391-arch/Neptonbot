@@ -95,7 +95,16 @@ class PlatformWorker:
     def _finish_cancelled(self, queue_id: str) -> bool:
         if not self.storage.is_cancel_requested(self.context, queue_id):
             return False
-        return self.storage.cancel_item(self.context, queue_id, self.worker_id)
+        cancelled = self.storage.cancel_item(
+            self.context, queue_id, self.worker_id
+        )
+        if cancelled:
+            # A persisted response plan needs the normal atomic completion path
+            # to remove its queue claim and cancellation marker without history.
+            self.storage.complete_item(
+                self.context, queue_id, self.worker_id
+            )
+        return cancelled
 
     def process_once(self) -> str:
         """Process at most one queue item; return idle/sent/retry/uncertain."""

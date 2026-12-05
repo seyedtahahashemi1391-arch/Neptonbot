@@ -24,11 +24,12 @@ The branch contains:
 
 ## Verification checkpoint
 
-At commit `7bcabc8404e8a1d01276a61928d8b457b9cdf0b5`:
+At commit `1e07edb06c0a970e690f81e31d0cd64b08ce7dc0`:
 - Unit Tests: 240 tests passed.
 - PostgreSQL Integration: passed.
+- PR CI run: `47496692513`, both required jobs successful.
 
-Later commits extend the shared quota to the legacy Soroush processing path and isolate the quota transaction from preceding PostgreSQL reads. Their CI run must pass before this branch is considered merge-ready.
+This verification includes the shared quota on the legacy Soroush path and the added platforms, the quota transaction isolation, and owner-only runtime diagnostics.
 
 Automated tests do not replace provider-backed integration tests.
 

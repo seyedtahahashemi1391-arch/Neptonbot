@@ -17,7 +17,10 @@ from flask import Flask, jsonify
 import sentry_sdk
 from platform_adapters import SoroushPlusAdapter  # retained for legacy test/integration patch points
 from platform_registry import build_default_registry
-from platform_storage import mirror_soroush_inbox_batch_in_transaction
+from platform_storage import (
+    consume_platform_request_limit,
+    mirror_soroush_inbox_batch_in_transaction,
+)
 from sentry_sdk import metrics as sentry_metrics
 from sentry_sdk.integrations.logging import LoggingIntegration
 
@@ -100,6 +103,73 @@ PLATFORM_RATE_LIMIT_PER_MINUTE = _env_int(
 PLATFORM_RATE_LIMIT_WINDOW_SECONDS = _env_int(
     "NEPTON_PLATFORM_RATE_LIMIT_WINDOW_SECONDS", 60, 10, 3600
 )
+
+def _platform_rate_limit_decision(platform_id, chat_id, queue_id, text, feedback_pending=False):
+    """Apply the shared per-user quota to every platform before expensive work."""
+    if feedback_pending or not isinstance(text, str) or not text.strip():
+        return "allowed"
+
+    classification_text = text
+    if classification_text.startswith(REPLY_CONTEXT_PREFIX):
+        try:
+            envelope = json.loads(classification_text[len(REPLY_CONTEXT_PREFIX):])
+            if isinstance(envelope, dict) and isinstance(envelope.get("text"), str):
+                classification_text = envelope["text"]
+        except (TypeError, ValueError):
+            pass
+
+    stripped = classification_text.strip()
+    command = stripped.split(maxsplit=1)[0].split("@", 1)[0].lower() if stripped else ""
+    normalized = normalize_text(stripped)
+    exempt_commands = {"/start", "/help", "/cancel", "/feedback", "/reset", "/admin"}
+    exempt_buttons = {
+        normalize_text("💡 ارسال نظر"),
+        normalize_text("❔ راهنما"),
+        normalize_text("📊 وضعیت پلتفرم"),
+        normalize_text("❔ راهنمای مدیریت"),
+    }
+    if command in exempt_commands or normalized in exempt_buttons:
+        return "allowed"
+
+    with db_connect() as db:
+        return consume_platform_request_limit(
+            db,
+            platform_id,
+            chat_id,
+            queue_id,
+            time.time(),
+            PLATFORM_RATE_LIMIT_PER_MINUTE,
+            PLATFORM_RATE_LIMIT_WINDOW_SECONDS,
+        )
+
+
+def _platform_rate_limit_result(chat_id, decision):
+    """Return a legacy response-plan shape for a denied request."""
+    if decision == "notice":
+        return {
+            "responses": [(
+                str(chat_id),
+                (
+                    f"⏳ برای جلوگیری از فشار روی سرویس، حداکثر "
+                    f"{PLATFORM_RATE_LIMIT_PER_MINUTE} درخواست در هر "
+                    f"{PLATFORM_RATE_LIMIT_WINDOW_SECONDS} ثانیه مجاز است. "
+                    "کمی بعد دوباره تلاش کن."
+                ),
+            )],
+            "history_user": None,
+            "history_assistant": None,
+            "clear_history": False,
+            "feedback_action": None,
+        }
+    if decision == "silent":
+        return {
+            "responses": [],
+            "history_user": None,
+            "history_assistant": None,
+            "clear_history": False,
+            "feedback_action": None,
+        }
+    return None
 
 POLL_EMPTY_WAIT = _env_float("NEPTON_POLL_INTERVAL", 0.35, 0.20, 1.0)
 POLL_EMPTY_WAIT_MAX = _env_float("NEPTON_POLL_MAX_INTERVAL", 1.25, POLL_EMPTY_WAIT, 5.0)
@@ -3826,70 +3896,27 @@ def make_platform_plan_builder(platform_id):
     def build(item, history):
         chat_id = str(item["platform_chat_id"])
         raw_text = item.get("message_text", "")
-        classification_text = raw_text if isinstance(raw_text, str) else ""
-        if classification_text.startswith(REPLY_CONTEXT_PREFIX):
-            try:
-                envelope = json.loads(classification_text[len(REPLY_CONTEXT_PREFIX):])
-                if isinstance(envelope, dict) and isinstance(envelope.get("text"), str):
-                    classification_text = envelope["text"]
-            except (TypeError, ValueError):
-                pass
-        command = classification_text.strip().split(maxsplit=1)[0].split("@", 1)[0].lower() if classification_text.strip() else ""
-        normalized = normalize_text(classification_text)
-        exempt_commands = {"/start", "/help", "/cancel", "/feedback", "/reset", "/admin"}
-        exempt_buttons = {
-            normalize_text("💡 ارسال نظر"),
-            normalize_text("❔ راهنما"),
-            normalize_text("📊 وضعیت پلتفرم"),
-            normalize_text("❔ راهنمای مدیریت"),
-        }
         with db_connect() as db:
             storage = PlatformInboxStorage(db)
             admin_chat_id = storage.get_admin_chat_id(context)
             feedback_pending = storage.is_feedback_pending(context, chat_id)
 
-        rate_decision = "allowed"
-        if (
-            classification_text.strip()
-            and not feedback_pending
-            and command not in exempt_commands
-            and normalized not in exempt_buttons
-        ):
-            # Use a fresh connection: PostgreSQL starts a transaction on reads,
-            # while the quota primitive owns its own atomic transaction.
-            with db_connect() as db:
-                rate_decision = PlatformInboxStorage(db).consume_request_limit(
-                    context,
-                    chat_id,
-                    str(item["platform_queue_id"]),
-                    time.time(),
-                    PLATFORM_RATE_LIMIT_PER_MINUTE,
-                    PLATFORM_RATE_LIMIT_WINDOW_SECONDS,
-                )
+        rate_decision = _platform_rate_limit_decision(
+            platform_id, chat_id, str(item["platform_queue_id"]),
+            raw_text, feedback_pending,
+        )
 
-        if rate_decision == "notice":
+        limited_result = _platform_rate_limit_result(chat_id, rate_decision)
+        if limited_result is not None:
             return {
-                "response_plan": [{
-                    "chat_id": chat_id,
-                    "text": (
-                        f"⏳ برای جلوگیری از فشار روی سرویس، حداکثر "
-                        f"{PLATFORM_RATE_LIMIT_PER_MINUTE} درخواست در هر "
-                        f"{PLATFORM_RATE_LIMIT_WINDOW_SECONDS} ثانیه مجاز است. "
-                        "کمی بعد دوباره تلاش کن."
-                    ),
-                }],
-                "history_user": None,
-                "history_assistant": None,
-                "clear_history": False,
-                "feedback_action": None,
-            }
-        if rate_decision == "silent":
-            return {
-                "response_plan": [],
-                "history_user": None,
-                "history_assistant": None,
-                "clear_history": False,
-                "feedback_action": None,
+                "response_plan": [
+                    {"chat_id": recipient, "text": response}
+                    for recipient, response in limited_result["responses"]
+                ],
+                "history_user": limited_result["history_user"],
+                "history_assistant": limited_result["history_assistant"],
+                "clear_history": limited_result["clear_history"],
+                "feedback_action": limited_result["feedback_action"],
             }
 
         return core.build(
@@ -3930,7 +3957,14 @@ def _process_claimed_item_impl(item, worker_id):
 
     response_plan_raw = item.get("response_plan")
     if not response_plan_raw:
-        result = build_response_plan(item["chat_id"], item["message_text"])
+        feedback_pending = db_feedback_is_pending(item["chat_id"])
+        rate_decision = _platform_rate_limit_decision(
+            "soroush", item["chat_id"], message_id,
+            item["message_text"], feedback_pending,
+        )
+        result = _platform_rate_limit_result(item["chat_id"], rate_decision)
+        if result is None:
+            result = build_response_plan(item["chat_id"], item["message_text"])
         plan = flatten_response_plan(
             result["responses"], reply_markup=result.get("reply_markup")
         )

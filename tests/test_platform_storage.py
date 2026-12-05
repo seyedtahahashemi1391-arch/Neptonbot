@@ -3,6 +3,7 @@ import unittest
 
 from platform_storage import (
     get_platform_cursor,
+    consume_platform_request_limit,
     get_platform_admin_chat_id,
     acquire_platform_runtime_lease,
     renew_platform_runtime_lease,
@@ -484,6 +485,55 @@ class PlatformStorageTests(unittest.TestCase):
             SELECT COUNT(*) AS n FROM platform_message_queue
             WHERE platform_id='rubika'
         """).fetchone()["n"], 0)
+
+
+    def test_platform_request_limit_is_scoped_idempotent_and_resets(self):
+        initialize_platform_storage(self.db)
+        self.db.commit()
+        self.assertEqual(
+            consume_platform_request_limit(self.db, "telegram", "chat-1", "q1", 100.0, 2, 60),
+            "allowed",
+        )
+        self.assertEqual(
+            consume_platform_request_limit(self.db, "telegram", "chat-1", "q2", 101.0, 2, 60),
+            "allowed",
+        )
+        self.assertEqual(
+            consume_platform_request_limit(self.db, "telegram", "chat-1", "q3", 102.0, 2, 60),
+            "notice",
+        )
+        self.assertEqual(
+            consume_platform_request_limit(self.db, "telegram", "chat-1", "q3", 103.0, 2, 60),
+            "notice",
+        )
+        self.assertEqual(
+            consume_platform_request_limit(self.db, "telegram", "chat-1", "q4", 104.0, 2, 60),
+            "silent",
+        )
+        self.assertEqual(
+            consume_platform_request_limit(self.db, "telegram", "chat-1", "q4", 105.0, 2, 60),
+            "silent",
+        )
+        self.assertEqual(
+            consume_platform_request_limit(self.db, "bale", "chat-1", "q1", 105.0, 2, 60),
+            "allowed",
+        )
+        self.assertEqual(
+            consume_platform_request_limit(self.db, "telegram", "chat-1", "q5", 160.0, 2, 60),
+            "allowed",
+        )
+
+    def test_platform_request_limit_rejects_invalid_values(self):
+        initialize_platform_storage(self.db)
+        self.db.commit()
+        for args in (
+            ("telegram", "chat", "q", float("nan"), 2, 60),
+            ("telegram", "chat", "q", 1.0, 0, 60),
+            ("telegram", "chat", "q", 1.0, 2, 0),
+        ):
+            with self.subTest(args=args):
+                with self.assertRaises(ValueError):
+                    consume_platform_request_limit(self.db, *args)
 
 
 if __name__ == "__main__":

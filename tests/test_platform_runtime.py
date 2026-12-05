@@ -36,9 +36,9 @@ class ActivePlatformResolutionTests(unittest.TestCase):
     def test_requires_exactly_one_supported_provider(self):
         self.assertIsNone(resolve_active_platform(None))
         self.assertIsNone(resolve_active_platform(" "))
-                self.assertEqual(resolve_active_platform("Telegram"), "telegram")
+        self.assertEqual(resolve_active_platform("Telegram"), "telegram")
         self.assertEqual(resolve_active_platform("rubika"), "rubika")
-                self.assertEqual(resolve_active_platforms("RUBIKA, telegram"), ("telegram", "rubika"))
+        self.assertEqual(resolve_active_platforms("RUBIKA, telegram"), ("telegram", "rubika"))
         self.assertEqual(resolve_active_platforms(None), ())
         with self.assertRaises(ValueError):
             resolve_active_platform("telegram,bale")

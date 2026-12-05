@@ -67,7 +67,7 @@ class NeptonPlatformCoreTests(unittest.TestCase):
     def test_admin_commands_are_platform_scoped(self):
         denied = self.core.build(
             self.item("/admin", "admin-telegram"), [],
-            admin_chat_id="admin-bale", feedback_pending=False,
+            admin_chat_id="admin-rubika", feedback_pending=False,
         )
         allowed = self.core.build(
             self.item("/admin", "admin-bale"), [],

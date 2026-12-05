@@ -19,17 +19,18 @@ The branch contains:
 - Multi-provider selection via `NEPTON_ACTIVE_PLATFORMS=telegram,bale,rubika`; the legacy single-provider selector remains supported.
 - Platform-scoped durable inbox/outbox, deduplication, leases, retry handling, and dead-letter quarantine.
 - Private-chat fail-closed filters and restricted delivery to the originating private chat or that platform's configured administrator.
-- Per-user, per-platform request throttling. Defaults: 10 requests per 60 seconds. Optional overrides: `NEPTON_PLATFORM_RATE_LIMIT_PER_MINUTE` (1–120) and `NEPTON_PLATFORM_RATE_LIMIT_WINDOW_SECONDS` (10–3600). The first rejection in a window receives a notice; subsequent rejected messages are silently dropped. Start/help/cancel/feedback/reset/admin controls and an active feedback reply are exempt.
+- A selected provider is not started unless both its bot token and owner/admin private-chat ID are configured; Rubika admin IDs must use the private-chat `b0` form.
+- Per-user, per-platform request throttling across Soroush and the added platforms. Defaults: 10 requests per 60 seconds. Optional overrides: `NEPTON_PLATFORM_RATE_LIMIT_PER_MINUTE` (1–120) and `NEPTON_PLATFORM_RATE_LIMIT_WINDOW_SECONDS` (10–3600). The first rejection in a window receives a notice; subsequent rejected messages are silently dropped. Start/help/cancel/feedback/reset/admin controls and an active feedback reply are exempt.
 - Test discovery repairs: tests previously located after `unittest.main()` in three files are now discoverable by CI.
 
 ## Verification checkpoint
 
-At commit `1e07edb06c0a970e690f81e31d0cd64b08ce7dc0`:
+At commit `b12169be93e5430febf456ef04f919211ffdf6ff`:
 - Unit Tests: 240 tests passed.
-- PostgreSQL Integration: passed.
-- PR CI run: `47496692513`, both required jobs successful.
+- PostgreSQL Integration: passed, including a PostgreSQL-backed quota scope/idempotency/window-reset test.
+- PR CI run: `47497026896`, both required jobs successful.
 
-This verification includes the shared quota on the legacy Soroush path and the added platforms, the quota transaction isolation, and owner-only runtime diagnostics.
+This verification includes the shared quota on the legacy Soroush path and the added platforms, quota transaction isolation, fail-closed owner/admin configuration, and owner-only runtime diagnostics.
 
 Automated tests do not replace provider-backed integration tests.
 

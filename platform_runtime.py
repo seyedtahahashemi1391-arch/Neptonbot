@@ -21,7 +21,7 @@ from runtime_storage import PlatformInboxStorage, PlatformRuntimeContext
 
 logger = logging.getLogger(__name__)
 
-SUPPORTED_EXTERNAL_PLATFORMS = frozenset({"telegram", "bale", "rubika"})
+SUPPORTED_EXTERNAL_PLATFORMS = frozenset({"telegram", "rubika"})
 
 
 def resolve_active_platforms(value: str | None) -> tuple[str, ...]:
@@ -36,9 +36,9 @@ def resolve_active_platforms(value: str | None) -> tuple[str, ...]:
         raise ValueError("NEPTON_ACTIVE_PLATFORMS contains duplicate providers")
     unknown = set(selected) - SUPPORTED_EXTERNAL_PLATFORMS
     if unknown:
-        raise ValueError("NEPTON_ACTIVE_PLATFORMS supports only telegram, bale, and rubika")
+        raise ValueError("NEPTON_ACTIVE_PLATFORMS supports only telegram and rubika")
     # Stable ordering makes startup logs and tests deterministic.
-    return tuple(name for name in ("telegram", "bale", "rubika") if name in selected)
+    return tuple(name for name in ("telegram", "rubika") if name in selected)
 
 
 def resolve_active_platform(value: str | None) -> str | None:

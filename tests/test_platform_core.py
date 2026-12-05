@@ -41,6 +41,15 @@ class NeptonPlatformCoreTests(unittest.TestCase):
         self.assertIsNotNone(start["response_plan"][0]["reply_markup"])
         self.assertEqual(help_result["response_plan"][0]["text"], "راهنما")
 
+    def test_id_command_returns_only_the_requesting_private_chat_id(self):
+        result = self.core.build(
+            self.item("/id", "b0-private-user"), [],
+            admin_chat_id=None, feedback_pending=False,
+        )
+        self.assertIn("b0-private-user", result["response_plan"][0]["text"])
+        self.assertEqual(result["response_plan"][0]["chat_id"], "b0-private-user")
+        self.assertEqual(self.ai_calls, [])
+
     def test_reset_clears_only_the_current_platform_chat(self):
         result = self.core.build(self.item("/reset"), [], admin_chat_id=None, feedback_pending=False)
         self.assertTrue(result["clear_history"])

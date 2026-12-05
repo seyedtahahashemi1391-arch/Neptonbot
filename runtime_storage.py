@@ -1,8 +1,9 @@
-"""Provider-neutral contract for the future platform-scoped runtime storage.
+"""Provider-neutral storage contract and adapter for the opt-in platform runtime.
 
-This module defines the boundary only. It deliberately contains no database
-implementation and is not imported by the production bot until the contract
-has concrete SQLite/PostgreSQL implementations and integration coverage.
+The protocol defines the provider-independent boundary. PlatformInboxStorage
+implements it through platform_storage's SQLite/PostgreSQL primitives and is
+used only by the explicitly enabled Telegram, Bale, and Rubika workers. The
+legacy Soroush queue/outbox remains on its existing runtime path.
 """
 from __future__ import annotations
 
@@ -151,11 +152,11 @@ class PlatformRuntimeStorage(Protocol):
 
 
 class PlatformInboxStorage:
-    """Concrete provider-neutral adapter for platform-scoped runtime storage.
+    """Concrete provider-neutral adapter used by the opt-in platform workers.
 
     The caller must hold the exclusive polling lease for inbox writes and the
-    current worker claim for queue lifecycle operations. This adapter is not
-    connected to the production runtime until a separately reviewed cutover.
+    current worker claim for queue lifecycle operations. This adapter does not
+    replace the legacy Soroush queue/outbox path.
     """
 
     def __init__(self, db: Any) -> None:

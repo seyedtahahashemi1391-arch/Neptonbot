@@ -4,7 +4,7 @@ Last reviewed: 2026-12-05
 
 ## Product scope
 
-- Private chats only across Telegram, Bale, Rubika, and Soroush Plus.
+- Private chats only across Telegram, Rubika, and Soroush Plus.
 - Exactly one administrator: the project owner. Admin identity and state are isolated per platform.
 - Shared AI core with independent platform adapters, queues, histories, cursors, and delivery state.
 - Payments and subscription billing are outside v1.
@@ -16,7 +16,7 @@ PR #66: https://github.com/seyedtahahashemi1391-arch/Neptonbot/pull/66
 Latest code commit verified: `409699720124ac58892dd4f8a3790720011c018b` (PR #66 remains based on main commit `28bd4e782409acf2c76e3f7128aa49369e5d3465`).
 
 Implemented in the PR:
-- Independent Telegram, Bale, and Rubika runtime alongside the existing Soroush runtime.
+- Independent Telegram and Rubika runtime alongside the existing Soroush runtime.
 - Opt-in multi-platform activation; production remains Soroush-only unless explicitly enabled.
 - Independent provider selection, with the legacy single-provider selector retained.
 - Platform-scoped durable inbox/outbox, deduplication, leases, retries, uncertain-delivery quarantine, and dead-letter handling.

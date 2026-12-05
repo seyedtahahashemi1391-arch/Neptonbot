@@ -13,7 +13,7 @@ Last reviewed: 2026-12-05
 
 PR #66: https://github.com/seyedtahahashemi1391-arch/Neptonbot/pull/66
 
-The current PR head includes the final v1 provider-scope cleanup; fresh CI verification is required for this head.
+Current PR code head `bef910139c34ee0256891cd0c5cce15c72da6fc4` has passing CI. The latest commit `1658a6923e11bc21b9b315894076b0f7ff493b31` updates release documentation only.
 
 Implemented in the PR:
 - Independent Telegram and Rubika runtime alongside the existing Soroush runtime.
@@ -29,7 +29,7 @@ Implemented in the PR:
 
 ## Verification
 
-- GitHub Actions run `47498596111` passed on the pre-removal baseline. A fresh run on the current PR head is required.
+- GitHub Actions run `47502073347` on code head `bef910139c34ee0256891cd0c5cce15c72da6fc4`: both Unit Tests and PostgreSQL Integration completed successfully.
 - Unit tests: 241 passed, including partial-startup rollback and safe Rubika `/id` bootstrap coverage.
 - PostgreSQL integration: passed, including inbox atomicity, worker lifecycle, quota, runtime lease, and concurrent worker coverage.
 - Automated tests do not prove compatibility with live provider APIs or production readiness.
@@ -44,7 +44,7 @@ Implemented in the PR:
 6. Implement and verify cancellation/suppression of an AI response already in progress. Current feedback `/cancel` does not prove in-flight AI cancellation.
 7. Configure Render's health-check path to `/health`. The endpoint is liveness-only; it does not prove database or provider readiness.
 8. Complete production-like backup/restore, alerting, and rollback tests.
-9. Rubika's official Bot API v3 endpoint, `offset_id` / `next_offset_id` cursor, `sendMessage` keypad fields, `setCommands` payload, and inbound update envelope have been cross-checked against https://rubika.ir/botapi and https://rubika.ir/botapi/methods. The adapter mappings are covered by mocked tests. The remaining Rubika blocker is a real-token private-chat smoke test (receive, cursor advance, send, keypad, commands, restart/recovery). See `docs/PROVIDER_CONTRACTS.md`.
+9. Rubika's official Bot API v3 endpoint, `offset_id` / `next_offset_id` cursor, `sendMessage` keypad fields, `setCommands` payload, and inbound update envelope have been cross-checked against https://rubika.ir/botapi and https://rubika.ir/botapi/methods. The adapter mappings are covered by mocked tests. The remaining Rubika blockers are configuring the owner ID via the restricted `/id` bootstrap and completing a real-token private-chat smoke test (receive, cursor advance, send, keypad, commands, restart/recovery). See `docs/PROVIDER_CONTRACTS.md`.
 
 ## Production checkpoint
 

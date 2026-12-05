@@ -27,7 +27,7 @@ class PlatformAdapterRegistryTests(unittest.TestCase):
         registry = build_default_registry()
         self.assertEqual(
             registry.registered_platforms(),
-            ("bale", "rubika", "soroush", "telegram"),
+            ("rubika", "soroush", "telegram"),
         )
 
     def test_create_builds_only_the_explicitly_requested_adapter(self):
@@ -41,19 +41,10 @@ class PlatformAdapterRegistryTests(unittest.TestCase):
         self.assertEqual(adapter.platform_id, "telegram")
         self.assertEqual(transport.calls, [])
 
-    def test_created_adapter_uses_only_its_injected_transport(self):
+    def test_removed_bale_provider_is_rejected(self):
         registry = build_default_registry()
-        transport = FakeTransport({"ok": True, "result": {"message_id": 7}})
-        adapter = create_configured_adapter(
-            registry,
-            "bale",
-            {"request": transport, "is_success": self.success},
-        )
-        self.assertTrue(adapter.send_message("chat-1", "hello"))
-        self.assertEqual(
-            transport.calls,
-            [("sendMessage", {"chat_id": "chat-1", "text": "hello"})],
-        )
+        with self.assertRaises(PlatformRegistryError):
+            registry.create("bale", request=lambda *_: {}, is_success=self.success)
 
     def test_unknown_platform_is_rejected(self):
         registry = build_default_registry()

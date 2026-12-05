@@ -71,15 +71,17 @@ The explicit transport factory reads only these environment variables:
 - Bale private admin chat ID: `BALE_ADMIN_CHAT_ID`
 - Rubika private admin chat ID (must begin with `b0`): `RUBIKA_ADMIN_CHAT_ID`
 - Global activation switch: `NEPTON_MULTI_PLATFORM_ENABLED=1`
-- Exactly one external provider selector: `NEPTON_ACTIVE_PLATFORM=bale` (or
-  `telegram` or `rubika`)
+- Independent provider selector: `NEPTON_ACTIVE_PLATFORMS=bale,telegram,rubika`
+- Legacy single-provider selector remains supported: `NEPTON_ACTIVE_PLATFORM=bale`
 
 Leave the activation switch unset (or set to `0`) to keep production
-Soroush-only. Even when the global switch is enabled, no external provider
-starts unless `NEPTON_ACTIVE_PLATFORM` selects exactly one of `bale`,
-`telegram`, or `rubika`. This prevents accidental simultaneous activation.
-Roll out in this order: Bale, then Telegram, then Rubika, testing and observing
-each provider before changing the selector. Soroush remains on its legacy path.
+Soroush-only. When enabled, `NEPTON_ACTIVE_PLATFORMS` may select any comma-separated
+combination of `bale`, `telegram`, and `rubika`; each provider is configured
+and supervised independently. A missing token or provider initialization error
+skips only that provider and does not prevent the others from starting.
+For a cautious rollout, start with one provider, verify it, then add the next
+provider to the list. The final configuration can run all three external
+providers concurrently alongside Soroush's existing legacy runtime.
 Admin chat IDs must be configured out-of-band; there is no
 first-user-wins admin claiming mechanism. If no admin ID is configured for a
 platform, its admin-only commands and feedback forwarding remain unavailable.

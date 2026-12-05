@@ -430,7 +430,7 @@ class PostgreSQLIntegrationTests(unittest.TestCase):
         with bot.db_connect() as db:
             self.assertEqual(
                 bot.consume_platform_request_limit(
-                    db, "bale", chat_id, "q1", 105.0, 2, 60
+                    db, "rubika", chat_id, "q1", 105.0, 2, 60
                 ),
                 "allowed",
             )

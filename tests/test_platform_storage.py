@@ -3,12 +3,18 @@ import unittest
 
 from platform_storage import (
     get_platform_cursor,
+    consume_platform_request_limit,
+    get_platform_admin_chat_id,
+    acquire_platform_runtime_lease,
+    renew_platform_runtime_lease,
+    release_platform_runtime_lease,
     initialize_platform_storage,
     is_platform_feedback_pending,
     mark_platform_update_processed,
     persist_platform_inbox_batch,
     platform_chat_key,
     set_platform_cursor,
+    set_platform_admin_chat_id,
     set_platform_feedback_pending,
     initialize_platform_delivery_storage,
     audit_platform_delivery_storage,
@@ -101,6 +107,21 @@ class PlatformStorageTests(unittest.TestCase):
         self.assertTrue(is_platform_feedback_pending(self.db, "soroush", "42"))
 
 
+    def test_admin_identity_is_platform_scoped_and_legacy_soroush_is_backfilled(self):
+        self.db.execute(
+            "INSERT INTO bot_state(key, value) VALUES('admin_chat_id', 'soroush-admin')"
+        )
+        initialize_platform_storage(self.db)
+        self.assertEqual(get_platform_admin_chat_id(self.db, "soroush"), "soroush-admin")
+        self.assertIsNone(get_platform_admin_chat_id(self.db, "telegram"))
+        self.assertTrue(set_platform_admin_chat_id(self.db, "telegram", "telegram-admin"))
+        self.assertEqual(get_platform_admin_chat_id(self.db, "telegram"), "telegram-admin")
+        initialize_platform_storage(self.db)
+        self.assertEqual(get_platform_admin_chat_id(self.db, "telegram"), "telegram-admin")
+        self.assertEqual(get_platform_admin_chat_id(self.db, "soroush"), "soroush-admin")
+        self.assertTrue(set_platform_admin_chat_id(self.db, "telegram", None))
+        self.assertIsNone(get_platform_admin_chat_id(self.db, "telegram"))
+
     def test_legacy_platform_inbox_mirror_is_atomic_and_preserves_queue_ids(self):
         initialize_platform_storage(self.db)
         initialize_platform_delivery_storage(self.db)
@@ -163,6 +184,61 @@ class PlatformStorageTests(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM processed_updates").fetchone()[0],0)
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM message_queue").fetchone()[0],0)
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM platform_message_queue").fetchone()[0],0)
+
+
+    def test_platform_runtime_lease_is_exclusive_renewable_and_owner_scoped(self):
+        initialize_platform_storage(self.db)
+        self.db.commit()
+        self.assertTrue(acquire_platform_runtime_lease(
+            self.db, "telegram", "worker-a", 100.0, 60.0
+        ))
+        self.assertFalse(acquire_platform_runtime_lease(
+            self.db, "telegram", "worker-b", 110.0, 60.0
+        ))
+        self.assertFalse(renew_platform_runtime_lease(
+            self.db, "telegram", "worker-b", 120.0, 60.0
+        ))
+        self.assertTrue(renew_platform_runtime_lease(
+            self.db, "telegram", "worker-a", 120.0, 60.0
+        ))
+        self.assertFalse(release_platform_runtime_lease(
+            self.db, "telegram", "worker-b", 121.0
+        ))
+        self.assertFalse(acquire_platform_runtime_lease(
+            self.db, "telegram", "worker-b", 179.0, 60.0
+        ))
+        self.assertTrue(release_platform_runtime_lease(
+            self.db, "telegram", "worker-a", 180.0
+        ))
+        self.assertTrue(acquire_platform_runtime_lease(
+            self.db, "telegram", "worker-b", 181.0, 60.0
+        ))
+
+    def test_platform_runtime_lease_expires_and_isolated_by_platform(self):
+        initialize_platform_storage(self.db)
+        self.db.commit()
+        self.assertTrue(acquire_platform_runtime_lease(
+            self.db, "bale", "owner-a", 10.0, 5.0
+        ))
+        self.assertTrue(acquire_platform_runtime_lease(
+            self.db, "telegram", "owner-b", 11.0, 5.0
+        ))
+        self.assertTrue(acquire_platform_runtime_lease(
+            self.db, "bale", "owner-c", 15.0, 5.0
+        ))
+
+    def test_platform_runtime_lease_rejects_invalid_inputs(self):
+        initialize_platform_storage(self.db)
+        self.db.commit()
+        for args in [
+            ("Telegram", "owner", 1.0, 10.0),
+            ("telegram", "", 1.0, 10.0),
+            ("telegram", "owner", float("nan"), 10.0),
+            ("telegram", "owner", 1.0, 0.0),
+        ]:
+            with self.subTest(args=args):
+                with self.assertRaises(ValueError):
+                    acquire_platform_runtime_lease(self.db, *args)
 
     def test_opaque_cursors_are_kept_separate_per_platform(self):
         initialize_platform_storage(self.db)
@@ -359,8 +435,7 @@ class PlatformStorageTests(unittest.TestCase):
         self.assertFalse(report["ok"])
         self.assertIn("conversation_history_mismatch", report["blockers"])
 
-if __name__ == "__main__":
-    unittest.main()
+
 
 
     def test_inbox_batch_enqueues_only_new_message_updates_atomically(self):
@@ -391,6 +466,7 @@ if __name__ == "__main__":
 
     def test_inbox_message_queue_failure_rolls_back_dedup_and_cursor(self):
         from platform_storage import initialize_platform_delivery_storage
+        initialize_platform_storage(self.db)
         initialize_platform_delivery_storage(self.db)
         self.db.commit()
         with self.assertRaises(ValueError):
@@ -409,3 +485,56 @@ if __name__ == "__main__":
             SELECT COUNT(*) AS n FROM platform_message_queue
             WHERE platform_id='rubika'
         """).fetchone()["n"], 0)
+
+
+    def test_platform_request_limit_is_scoped_idempotent_and_resets(self):
+        initialize_platform_storage(self.db)
+        self.db.commit()
+        self.assertEqual(
+            consume_platform_request_limit(self.db, "telegram", "chat-1", "q1", 100.0, 2, 60),
+            "allowed",
+        )
+        self.assertEqual(
+            consume_platform_request_limit(self.db, "telegram", "chat-1", "q2", 101.0, 2, 60),
+            "allowed",
+        )
+        self.assertEqual(
+            consume_platform_request_limit(self.db, "telegram", "chat-1", "q3", 102.0, 2, 60),
+            "notice",
+        )
+        self.assertEqual(
+            consume_platform_request_limit(self.db, "telegram", "chat-1", "q3", 103.0, 2, 60),
+            "notice",
+        )
+        self.assertEqual(
+            consume_platform_request_limit(self.db, "telegram", "chat-1", "q4", 104.0, 2, 60),
+            "silent",
+        )
+        self.assertEqual(
+            consume_platform_request_limit(self.db, "telegram", "chat-1", "q4", 105.0, 2, 60),
+            "silent",
+        )
+        self.assertEqual(
+            consume_platform_request_limit(self.db, "bale", "chat-1", "q1", 105.0, 2, 60),
+            "allowed",
+        )
+        self.assertEqual(
+            consume_platform_request_limit(self.db, "telegram", "chat-1", "q5", 160.0, 2, 60),
+            "allowed",
+        )
+
+    def test_platform_request_limit_rejects_invalid_values(self):
+        initialize_platform_storage(self.db)
+        self.db.commit()
+        for args in (
+            ("telegram", "chat", "q", float("nan"), 2, 60),
+            ("telegram", "chat", "q", 1.0, 0, 60),
+            ("telegram", "chat", "q", 1.0, 2, 0),
+        ):
+            with self.subTest(args=args):
+                with self.assertRaises(ValueError):
+                    consume_platform_request_limit(self.db, *args)
+
+
+if __name__ == "__main__":
+    unittest.main()

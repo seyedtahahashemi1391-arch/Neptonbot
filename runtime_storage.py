@@ -1,8 +1,9 @@
-"""Provider-neutral contract for the future platform-scoped runtime storage.
+"""Provider-neutral storage contract and adapter for the opt-in platform runtime.
 
-This module defines the boundary only. It deliberately contains no database
-implementation and is not imported by the production bot until the contract
-has concrete SQLite/PostgreSQL implementations and integration coverage.
+The protocol defines the provider-independent boundary. PlatformInboxStorage
+implements it through platform_storage's SQLite/PostgreSQL primitives and is
+used only by the explicitly enabled Telegram, Bale, and Rubika workers. The
+legacy Soroush queue/outbox remains on its existing runtime path.
 """
 from __future__ import annotations
 
@@ -127,18 +128,35 @@ class PlatformRuntimeStorage(Protocol):
     ) -> Sequence[Mapping[str, Any]]:
         ...
 
+    def consume_request_limit(
+        self, context: PlatformRuntimeContext, chat_id: str,
+        queue_id: str, now: float, max_requests: int, window_seconds: float,
+    ) -> str:
+        ...
+
     def set_feedback_pending(
         self, context: PlatformRuntimeContext, chat_id: str, pending: bool
     ) -> None:
         ...
 
 
+    def get_admin_chat_id(
+        self, context: PlatformRuntimeContext
+    ) -> str | None:
+        ...
+
+    def set_admin_chat_id(
+        self, context: PlatformRuntimeContext, chat_id: str | int | None
+    ) -> bool:
+        ...
+
+
 class PlatformInboxStorage:
-    """Concrete provider-neutral adapter for platform-scoped runtime storage.
+    """Concrete provider-neutral adapter used by the opt-in platform workers.
 
     The caller must hold the exclusive polling lease for inbox writes and the
-    current worker claim for queue lifecycle operations. This adapter is not
-    connected to the production runtime until a separately reviewed cutover.
+    current worker claim for queue lifecycle operations. This adapter does not
+    replace the legacy Soroush queue/outbox path.
     """
 
     def __init__(self, db: Any) -> None:
@@ -249,6 +267,19 @@ class PlatformInboxStorage:
             raise TypeError("context must be a PlatformRuntimeContext")
         return get_platform_history(self._db, context.platform_id, chat_id, limit)
 
+    def consume_request_limit(
+        self, context: PlatformRuntimeContext, chat_id: str,
+        queue_id: str, now: float, max_requests: int, window_seconds: float,
+    ) -> str:
+        from platform_storage import consume_platform_request_limit
+
+        if not isinstance(context, PlatformRuntimeContext):
+            raise TypeError("context must be a PlatformRuntimeContext")
+        return consume_platform_request_limit(
+            self._db, context.platform_id, chat_id, queue_id,
+            now, max_requests, window_seconds,
+        )
+
     def set_feedback_pending(
         self, context: PlatformRuntimeContext, chat_id: str, pending: bool
     ) -> None:
@@ -260,6 +291,17 @@ class PlatformInboxStorage:
             raise ValueError("pending must be a boolean")
         set_platform_feedback_pending(
             self._db, context.platform_id, chat_id, pending
+        )
+
+    def is_feedback_pending(
+        self, context: PlatformRuntimeContext, chat_id: str
+    ) -> bool:
+        from platform_storage import is_platform_feedback_pending
+
+        if not isinstance(context, PlatformRuntimeContext):
+            raise TypeError("context must be a PlatformRuntimeContext")
+        return is_platform_feedback_pending(
+            self._db, context.platform_id, chat_id
         )
 
 
@@ -336,6 +378,25 @@ class PlatformInboxStorage:
         return renew_platform_claim(
             self._db, context.platform_id, queue_id, worker_id, lease_until
         )
+
+
+    def get_admin_chat_id(
+        self, context: PlatformRuntimeContext
+    ) -> str | None:
+        from platform_storage import get_platform_admin_chat_id
+
+        if not isinstance(context, PlatformRuntimeContext):
+            raise TypeError("context must be a PlatformRuntimeContext")
+        return get_platform_admin_chat_id(self._db, context.platform_id)
+
+    def set_admin_chat_id(
+        self, context: PlatformRuntimeContext, chat_id: str | int | None
+    ) -> bool:
+        from platform_storage import set_platform_admin_chat_id
+
+        if not isinstance(context, PlatformRuntimeContext):
+            raise TypeError("context must be a PlatformRuntimeContext")
+        return set_platform_admin_chat_id(self._db, context.platform_id, chat_id)
 
 
     def claim_next(

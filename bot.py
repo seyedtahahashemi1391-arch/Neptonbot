@@ -1922,7 +1922,13 @@ def _start_platform_runtime():
             continue
         try:
             configured_admin = os.getenv(admin_name, "").strip()
-            if platform_id == "rubika" and configured_admin and not configured_admin.startswith("b0"):
+            if not configured_admin:
+                logger.error(
+                    "Selected platform has no configured owner/admin private chat id platform=%s",
+                    platform_id,
+                )
+                continue
+            if platform_id == "rubika" and not configured_admin.startswith("b0"):
                 raise ValueError("RUBIKA_ADMIN_CHAT_ID must be a private b0 chat identifier")
             if platform_id == "rubika":
                 from platform_transports import create_registered_rubika_adapter
@@ -1941,10 +1947,9 @@ def _start_platform_runtime():
                 "adapter": adapter,
                 "plan_builder": make_platform_plan_builder(platform_id),
             }
-            if configured_admin:
-                context = PlatformRuntimeContext(platform_id)
-                with db_connect() as db:
-                    PlatformInboxStorage(db).set_admin_chat_id(context, configured_admin)
+            context = PlatformRuntimeContext(platform_id)
+            with db_connect() as db:
+                PlatformInboxStorage(db).set_admin_chat_id(context, configured_admin)
         
         except Exception as exc:
             logger.error(

@@ -55,17 +55,22 @@ jobs:
       - name: Install project dependencies
         run: python -m pip install -r requirements.txt
       - name: Check required AI credentials
+        id: credentials
         env:
           ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: |
           if [ -z "$ACCOUNT_ID" ] || [ -z "$API_TOKEN" ]; then
-            echo "::warning::AutoPilot is installed but paused: add CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN as GitHub Actions secrets."
-            exit 0
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::AutoPilot is safely paused: add CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN as GitHub Actions secrets to enable it."
+          else
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
           fi
       - name: Validate AutoPilot agent syntax
+        if: steps.credentials.outputs.enabled == 'true'
         run: python -m py_compile tools/autopilot_agent.py
       - name: Run bounded autonomous maintenance
+        if: steps.credentials.outputs.enabled == 'true'
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}

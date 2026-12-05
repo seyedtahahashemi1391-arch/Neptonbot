@@ -1,8 +1,9 @@
-"""Additive, platform-scoped durable state primitives.
+"""Platform-scoped durable state primitives.
 
-The production Soroush path remains authoritative. These shadow tables are
-backfilled idempotently and are not read by live workers until a separately
-reviewed, atomic queue/inbox/outbox migration is completed.
+The legacy Soroush queue remains authoritative for existing production
+traffic. The request-limit table is shared by the legacy Soroush worker and
+the opt-in platform workers; the platform inbox/queue/outbox tables are used
+only when the multi-platform runtime is explicitly enabled.
 """
 from __future__ import annotations
 
@@ -1437,11 +1438,11 @@ def audit_platform_state_storage(db: Any, platform_id: str = "soroush") -> dict[
 
 @contextmanager
 def platform_transaction(db: Any) -> Iterator[Any]:
-    """Run a group of platform-state writes in one explicit transaction.
+    """Run platform-state writes atomically on a caller-owned connection.
 
-    The caller owns the connection. Nested transactions are rejected rather
-    than silently committing or rolling back a transaction owned elsewhere.
-    This helper is intentionally not wired into the production runtime yet.
+    Used by the request quota and platform-state mutations. Nested transactions
+    are rejected rather than silently committing or rolling back a transaction
+    owned elsewhere.
     """
     if _has_open_transaction(db):
         raise RuntimeError("platform_transaction does not support nested transactions")

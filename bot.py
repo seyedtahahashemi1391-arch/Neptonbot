@@ -1901,6 +1901,7 @@ def _start_platform_runtime():
     configured = {}
     commands = [
         {"command": "start", "description": "شروع"},
+        {"command": "id", "description": "نمایش شناسه گفت‌وگوی خصوصی خودت"},
         {"command": "help", "description": "راهنمای ربات"},
         {"command": "feedback", "description": "ارسال نظر"},
         {"command": "cancel", "description": "لغو"},
@@ -1921,12 +1922,16 @@ def _start_platform_runtime():
             continue
         try:
             configured_admin = os.getenv(admin_name, "").strip()
-            if not configured_admin:
+            if not configured_admin and platform_id != "rubika":
                 logger.error(
                     "Selected platform has no configured owner/admin private chat id platform=%s",
                     platform_id,
                 )
                 continue
+            if not configured_admin:
+                logger.warning(
+                    "Rubika is starting in owner-ID bootstrap mode; admin-only features remain disabled"
+                )
             if platform_id == "rubika" and not configured_admin.startswith("b0"):
                 raise ValueError("RUBIKA_ADMIN_CHAT_ID must be a private b0 chat identifier")
             if platform_id == "rubika":
@@ -1947,8 +1952,9 @@ def _start_platform_runtime():
                 "plan_builder": make_platform_plan_builder(platform_id),
             }
             context = PlatformRuntimeContext(platform_id)
-            with db_connect() as db:
-                PlatformInboxStorage(db).set_admin_chat_id(context, configured_admin)
+            if configured_admin:
+                with db_connect() as db:
+                    PlatformInboxStorage(db).set_admin_chat_id(context, configured_admin)
         
         except Exception as exc:
             logger.error(

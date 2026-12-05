@@ -83,6 +83,9 @@ class NeptonPlatformCore:
 
         command = text.split(maxsplit=1)[0].split("@", 1)[0].lower()
         normalized = " ".join(text.casefold().split())
+        if command == "/id":
+            base["response_plan"] = [self._part(chat_id, f"شناسهٔ گفت‌وگوی خصوصی شما:\n{chat_id}")]
+            return base
         if command in {"/start", "/help"}:
             message = self.start_message if command == "/start" else self.help_message
             markup = None

@@ -13,7 +13,7 @@ Last reviewed: 2026-12-05
 
 PR #66: https://github.com/seyedtahahashemi1391-arch/Neptonbot/pull/66
 
-Current application code head `b48e69db61fd00212b5b8e7e88fad80d3c6ec9d9` and cancellation integration-test head `42908b8527147da38b44afbccf5863dd261f842b` have passing CI.
+Latest reviewed PR head `7576c6b94f5760d917409f7eee0635c4097884e5` has passing CI.
 
 Implemented in the PR:
 - Independent Telegram and Rubika runtime alongside the existing Soroush runtime.
@@ -30,7 +30,7 @@ Implemented in the PR:
 
 ## Verification
 
-- GitHub Actions run `47503601939` on PR head `42908b8527147da38b44afbccf5863dd261f842b`: both required jobs completed successfully.
+- GitHub Actions run `47503697250` on PR head `7576c6b94f5760d917409f7eee0635c4097884e5`: both required jobs (`unit-tests` and `postgres-integration`) completed successfully.
 - Unit tests: 246 passed, including Soroush, Telegram, and Rubika cancellation suppression during AI planning and at the atomic pre-send boundary.
 - PostgreSQL integration: 30 tests passed, including the Soroush cancellation path on PostgreSQL.
 - Automated tests do not prove compatibility with live provider APIs or production readiness.

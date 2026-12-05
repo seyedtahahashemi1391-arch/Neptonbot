@@ -1802,19 +1802,21 @@ def _start_platform_runtime():
         return False
 
     from platform_registry import build_default_registry
-    from platform_runtime import PlatformRuntimeManager, resolve_active_platform
+    from platform_runtime import PlatformRuntimeManager, resolve_active_platforms
     from platform_transports import create_registered_bot_api_adapter
     from runtime_storage import PlatformInboxStorage, PlatformRuntimeContext
 
     try:
-        active_platform = resolve_active_platform(os.getenv("NEPTON_ACTIVE_PLATFORM"))
+        # Prefer the plural selector; retain the singular name for staged rollouts.
+        active_value = os.getenv("NEPTON_ACTIVE_PLATFORMS") or os.getenv("NEPTON_ACTIVE_PLATFORM")
+        active_platforms = resolve_active_platforms(active_value)
     except ValueError as exc:
         logger.error("Multi-platform activation refused: %s", str(exc))
         return False
-    if active_platform is None:
+    if not active_platforms:
         logger.warning(
-            "Multi-platform flag is enabled but NEPTON_ACTIVE_PLATFORM is unset; "
-            "no external provider will be started"
+            "Multi-platform flag is enabled but no external provider is selected; "
+            "Soroush remains on its legacy runtime"
         )
         return False
 
@@ -1836,11 +1838,11 @@ def _start_platform_runtime():
         ("bale", "BALE_BOT_TOKEN", "BALE_ADMIN_CHAT_ID"),
         ("rubika", "RUBIKA_BOT_TOKEN", "RUBIKA_ADMIN_CHAT_ID"),
     ):
-        if platform_id != active_platform:
+        if platform_id not in active_platforms:
             continue
         if not os.getenv(token_name, "").strip():
             logger.error("Selected platform has no configured provider token platform=%s", platform_id)
-            return False
+            continue
         try:
             configured_admin = os.getenv(admin_name, "").strip()
             if platform_id == "rubika" and configured_admin and not configured_admin.startswith("b0"):

@@ -144,7 +144,7 @@ class TelegramCompatibleAdapterTests(unittest.TestCase):
         ])
 
     def test_telegram_ignores_non_private_and_unclassified_chats(self):
-        for adapter_type in (TelegramAdapter,)
+        for adapter_type in (TelegramAdapter,):
             adapter, _ = self.make_adapter(adapter_type, [{
                 "ok": True,
                 "result": [

@@ -53,6 +53,7 @@ Implemented in the PR:
 - Production branch: `main`; Auto Deploy is disabled.
 - Latest observed live deploy: `32bd91f726d71f2558eff9fcd2c5a9d3a4bd31f7` (2026-12-01).
 - Render's configured health-check path is currently empty.
+- A read-only audit of Render environment-variable names confirms `TELEGRAM_BOT_TOKEN`, `TELEGRAM_ADMIN_CHAT_ID`, and `RUBIKA_BOT_TOKEN` are present; `RUBIKA_ADMIN_CHAT_ID` is not present yet. Secret values were not accessed. Rubika remains unable to enable owner-only controls until the owner obtains their private `b0...` ID via the restricted `/id` bootstrap and saves it as an encrypted environment variable.
 - PR #66 is a draft and is not deployed.
 - No production credentials, environment variables, database contents, or deployment settings were changed during this review.
 

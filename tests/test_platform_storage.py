@@ -218,7 +218,7 @@ class PlatformStorageTests(unittest.TestCase):
         initialize_platform_storage(self.db)
         self.db.commit()
         self.assertTrue(acquire_platform_runtime_lease(
-            self.db, "bale", "owner-a", 10.0, 5.0
+            self.db, "rubika", "owner-a", 10.0, 5.0
         ))
         self.assertTrue(acquire_platform_runtime_lease(
             self.db, "telegram", "owner-b", 11.0, 5.0

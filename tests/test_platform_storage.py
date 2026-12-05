@@ -465,6 +465,7 @@ class PlatformStorageTests(unittest.TestCase):
 
     def test_inbox_message_queue_failure_rolls_back_dedup_and_cursor(self):
         from platform_storage import initialize_platform_delivery_storage
+        initialize_platform_storage(self.db)
         initialize_platform_delivery_storage(self.db)
         self.db.commit()
         with self.assertRaises(ValueError):

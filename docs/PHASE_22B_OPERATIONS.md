@@ -2,7 +2,7 @@
 
 ## Latest feature-branch verification — 2026-12-05
 
-- Current PR head: `1e4aa95ed16bcc48ee6154145bb0beeb74d00441`; GitHub Actions run `47532898894` completed successfully on this exact head.
+- Latest application-code checkpoint: `ece31e85490bfc8f7553e79d837c28ca047935d6`; GitHub Actions run `47533266591` completed successfully on this exact code checkpoint.
 - Both required CI jobs passed: `unit-tests` and `postgres-integration`.
 - Regression coverage includes cancellation suppression during AI planning and the atomic boundary before provider delivery for Soroush, Telegram, and Rubika.
 - Bale is removed from the v1 runtime, provider configuration, registry, and release documentation. Remaining Bale strings in tests are negative assertions proving unsupported providers are rejected.
@@ -131,7 +131,7 @@ private-chat smoke test is still mandatory before activation. Rubika must never 
 
 ## Current release checkpoint — 2026-12-05 (PR #66)
 
-- Latest GitHub Actions run `47532898894` on exact PR head `1e4aa95ed16bcc48ee6154145bb0beeb74d00441`: Unit Tests and PostgreSQL Integration both passed.
+- GitHub Actions run `47533266591` on exact application-code checkpoint `ece31e85490bfc8f7553e79d837c28ca047935d6`: Unit Tests and PostgreSQL Integration both passed.
 - Unit tests: 246 passed, including Soroush, Telegram, and Rubika cancellation-suppression regressions at AI-planning and pre-send boundaries. PostgreSQL integration: 30 passed, including Soroush cancellation on PostgreSQL.
 - Reliability review fixed partial-startup cleanup in `PlatformRuntimeManager.start()`: an error starting a later thread now signals shutdown and joins already-started loops before propagating the error.
 - The implementation includes platform-scoped runtime, per-platform request quotas, owner-only diagnostics, and repaired test discovery. It remains a draft and is not production code.

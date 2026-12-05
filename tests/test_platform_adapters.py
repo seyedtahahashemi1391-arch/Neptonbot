@@ -206,8 +206,7 @@ class TelegramCompatibleAdapterTests(unittest.TestCase):
             adapter.register_commands([{"command": "start"}])
 
 
-if __name__ == "__main__":
-    unittest.main()
+
 
 
 
@@ -360,3 +359,5 @@ class RubikaAdapterTests(unittest.TestCase):
             platform_scoped_key("", "123")
 
 
+if __name__ == "__main__":
+    unittest.main()

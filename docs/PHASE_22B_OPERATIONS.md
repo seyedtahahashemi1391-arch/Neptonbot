@@ -145,3 +145,10 @@ activation. Rubika must never reuse the Telegram/Bale transport.
 - Provider-backed tests, authoritative Soroush private-update contract, Rubika v3 confirmation, real owner chat IDs, in-flight AI cancellation, backup/restore, alerting, and rollback remain release blockers.
 
 Do not merge PR #66 or enable `NEPTON_MULTI_PLATFORM_ENABLED=1` until provider-backed and operational blockers are closed. CI success is necessary but not sufficient for production activation.
+
+
+## Database backend verification — 2026-12-05
+
+- Render service logs from the 2026-12-01 production boot explicitly report `PostgreSQL runtime lease acquired` and `PostgreSQL database initialized`. This confirms the live service selected its PostgreSQL backend; it is not falling back to local SQLite in that observed boot.
+- The Render workspace query returned no Render-managed Postgres instances. Therefore the database is not represented as a managed Postgres resource in this Render workspace; its external provider/ownership is not inferred from logs alone. The code accepts `DATABASE_URL`, including PostgreSQL-compatible pooler URLs.
+- No database rows, schema, credentials, or environment variables were read or changed during this verification.

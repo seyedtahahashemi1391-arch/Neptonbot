@@ -5,7 +5,7 @@
 - Current PR #57 head: `6737078b9d788b817bf9a9caa46b0d335cee63a2`. GitHub Actions run `46413278431` completed successfully: both `unit-tests` and `postgres-integration` concluded `success`.
 - The Soroush legacy parser and adapter now require an explicit `private` chat discriminator and reject `channel_post`, group, supergroup, channel, and unclassified envelopes. This is deliberately fail-closed; compatibility with the actual Soroush private-update envelope remains unverified and is a release blocker until a sanitized inbound sample or authoritative schema confirms it.
 - The earlier smoke test confirmed one private `/start` response but did not capture the raw inbound update. Do not treat that response as proof that the new strict parser is compatible with the provider's real payload.
-- Telegram adapter reject group, channel, and unclassified chats. Rubika accepts only private `b0` chat identifiers. Real provider-backed tests remain outstanding.
+- The Telegram adapter rejects group, channel, and unclassified chats. Rubika accepts only private `b0` chat identifiers. Real provider-backed tests remain outstanding.
 - PR #57 is still a draft and is not deployed. Production remains on the separate `main` branch; no production code, runtime settings, credentials, or deployment were changed by this verification.
 
 ## Production verification checkpoint — 2026-11-30
@@ -65,9 +65,9 @@ and starts only providers with configured tokens.
 The Telegram transport factory reads only its own token environment variable:
 
 - Telegram token: `TELEGRAM_BOT_TOKEN`
--  - Rubika Bot API v3 token: `RUBIKA_BOT_TOKEN`
+- Rubika Bot API v3 token: `RUBIKA_BOT_TOKEN`
 - Telegram private admin chat ID: `TELEGRAM_ADMIN_CHAT_ID`
--  - Rubika private admin chat ID (must begin with `b0`): `RUBIKA_ADMIN_CHAT_ID`
+- Rubika private admin chat ID (must begin with `b0`): `RUBIKA_ADMIN_CHAT_ID`
 - Global activation switch: `NEPTON_MULTI_PLATFORM_ENABLED=1`
 - Independent provider selector: `NEPTON_ACTIVE_PLATFORMS=telegram,rubika`
 - Legacy single-provider selector remains supported: `NEPTON_ACTIVE_PLATFORM=telegram`
@@ -78,7 +78,7 @@ combination of `telegram` and `rubika`; each provider is configured
 and supervised independently. A missing token or provider initialization error
 skips only that provider and does not prevent the others from starting.
 For a cautious rollout, start with one provider, verify it, then add the next
-provider to the list. The final configuration can run all three external
+provider to the list. The final configuration can run both external
 providers concurrently alongside Soroush's existing legacy runtime.
 Admin chat IDs must be configured out-of-band; there is no
 first-user-wins admin claiming mechanism. If no admin ID is configured for a
@@ -88,7 +88,7 @@ Tokens must be configured as encrypted environment secrets in the hosting
 provider. Never commit tokens, put them in source files, include them in logs,
 or paste them into issue/PR text.
 
-The default Telegram request timeout is 35 seconds to exceed their adapters'
+The default Telegram request timeout is 35 seconds to exceed its adapter's
 25-second long-poll timeout. Rubika uses its own 25-second HTTP timeout. Bot API error envelopes are returned as structured
 responses; they are not silently treated as success.
 

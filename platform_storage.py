@@ -97,6 +97,18 @@ def initialize_platform_storage(db: Any) -> None:
             platform_chat_id TEXT NOT NULL
         )
     """)
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS platform_request_limits (
+            platform_id TEXT NOT NULL,
+            platform_chat_id TEXT NOT NULL,
+            window_started_at DOUBLE PRECISION NOT NULL,
+            request_count INTEGER NOT NULL DEFAULT 0,
+            last_queue_id TEXT,
+            last_decision TEXT,
+            last_denied_notice_at DOUBLE PRECISION,
+            PRIMARY KEY (platform_id, platform_chat_id)
+        )
+    """)
 
     db.execute("""
         INSERT INTO platform_admin_identity(platform_id, platform_chat_id)
@@ -307,6 +319,66 @@ def set_platform_admin_chat_id(
             """, (platform_id, normalized_chat_id))
     return True
 
+
+def consume_platform_request_limit(
+    db: Any, platform_id: str, chat_id: str | int, queue_id: str | int,
+    now: float, max_requests: int, window_seconds: float,
+) -> str:
+    """Apply a per-platform, per-private-chat fixed-window request quota.
+
+    Returns allowed, notice, or silent. Reprocessing the same queue item
+    returns its original decision, so retries do not consume quota twice.
+    """
+    platform_id = _platform_id(platform_id)
+    chat_id = _chat_id(chat_id)
+    queue_id = _platform_queue_id(queue_id)
+    if isinstance(now, bool) or not isinstance(now, (int, float)) or not math.isfinite(float(now)):
+        raise ValueError("now must be a finite timestamp")
+    if isinstance(max_requests, bool) or not isinstance(max_requests, int) or not 1 <= max_requests <= 10000:
+        raise ValueError("max_requests must be between 1 and 10000")
+    if isinstance(window_seconds, bool) or not isinstance(window_seconds, (int, float)) or not math.isfinite(float(window_seconds)) or not 1 <= window_seconds <= 86400:
+        raise ValueError("window_seconds must be between 1 and 86400")
+    now = float(now)
+    window_seconds = float(window_seconds)
+    with platform_transaction(db):
+        db.execute("""
+            INSERT INTO platform_request_limits(
+                platform_id, platform_chat_id, window_started_at, request_count,
+                last_queue_id, last_decision, last_denied_notice_at
+            ) VALUES(?, ?, ?, 0, NULL, NULL, NULL)
+            ON CONFLICT(platform_id, platform_chat_id) DO NOTHING
+        """, (platform_id, chat_id, now))
+        lock_suffix = " FOR UPDATE" if getattr(db, "is_postgres", False) else ""
+        row = db.execute("""
+            SELECT window_started_at, request_count, last_queue_id,
+                   last_decision, last_denied_notice_at
+            FROM platform_request_limits
+            WHERE platform_id = ? AND platform_chat_id = ?
+        """ + lock_suffix, (platform_id, chat_id)).fetchone()
+        if row["last_queue_id"] == queue_id and row["last_decision"] in {"allowed", "notice", "silent"}:
+            return str(row["last_decision"])
+        window_started_at = float(row["window_started_at"])
+        request_count = int(row["request_count"] or 0)
+        last_notice = row["last_denied_notice_at"]
+        if now < window_started_at or now - window_started_at >= window_seconds:
+            window_started_at = now
+            request_count = 0
+            last_notice = None
+        if request_count < max_requests:
+            request_count += 1
+            decision = "allowed"
+        elif last_notice is None or now - float(last_notice) >= window_seconds:
+            decision = "notice"
+            last_notice = now
+        else:
+            decision = "silent"
+        db.execute("""
+            UPDATE platform_request_limits
+            SET window_started_at = ?, request_count = ?, last_queue_id = ?,
+                last_decision = ?, last_denied_notice_at = ?
+            WHERE platform_id = ? AND platform_chat_id = ?
+        """, (window_started_at, request_count, queue_id, decision, last_notice, platform_id, chat_id))
+    return decision
 
 def set_platform_feedback_pending(
     db: Any, platform_id: str, chat_id: str | int, pending: bool

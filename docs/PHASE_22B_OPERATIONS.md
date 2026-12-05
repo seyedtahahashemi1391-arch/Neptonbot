@@ -131,3 +131,17 @@ The endpoint and response contract are based on the published Bot API v3
 conventions; because the official reference was not independently reachable
 during implementation, a real-token smoke test is still mandatory before
 activation. Rubika must never reuse the Telegram/Bale transport.
+
+
+## Current release checkpoint — 2026-12-05 (PR #66)
+
+- Current implementation review: PR #66, head `92121bb81711e7ae21e5a4bbfa5d2f2fa94a5457`, based directly on main commit `28bd4e782409acf2c76e3f7128aa49369e5d3465`.
+- Current PR CI run: `47497249134`; both `unit-tests` and `postgres-integration` completed successfully.
+- PR #66 reports 240 passing unit tests and successful PostgreSQL integration, including the PostgreSQL-backed quota test.
+- The current PR includes the platform-scoped runtime foundation, per-platform request quotas, owner-only diagnostics, and repaired test discovery. It remains a draft and is not production code.
+- Render production remains on branch `main`, with Auto Deploy disabled. The latest observed live deploy is commit `32bd91f726d71f2558eff9fcd2c5a9d3a4bd31f7` (2026-12-01). No deployment, production environment variable, provider credential, or database mutation was performed for this checkpoint.
+- Render service `Neptonbot` remains on the Free plan with one instance. Its configured health-check path is empty even though `GET /health` exists. The available Render connection did not expose a supported service-settings update action, so this remains an infrastructure task.
+- The queried 2026-12-04 to 2026-12-05 application log window contained transient polling warnings and an Open-Meteo fallback warning, with no ERROR-level entries returned. This bounded query is not proof that no errors occurred outside that window.
+- Provider-backed receive/send tests, the authoritative Soroush private-update contract, Rubika v3 contract confirmation, real owner chat IDs, in-flight AI cancellation, backup/restore, alerting, and rollback remain release blockers.
+
+Do not merge PR #66 or enable `NEPTON_MULTI_PLATFORM_ENABLED=1` until provider-backed and operational blockers are closed. CI success is necessary but not sufficient for production activation.

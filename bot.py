@@ -1111,11 +1111,6 @@ def db_renew_lease(message_id, worker_id):
             UPDATE message_queue
             SET lease_until = ?
             WHERE id = ? AND status = 'processing' AND locked_by = ?
-              AND NOT EXISTS (
-                  SELECT 1 FROM platform_cancel_requests c
-                  WHERE c.platform_id='soroush'
-                    AND c.platform_queue_id=CAST(message_queue.id AS TEXT)
-              )
         """, (lease_until, message_id, worker_id)).rowcount
         if changed != 1:
             db.commit()

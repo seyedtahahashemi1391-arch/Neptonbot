@@ -130,8 +130,8 @@ private-chat smoke test is still mandatory before activation. Rubika must never 
 
 ## Current release checkpoint — 2026-12-05 (PR #66)
 
-- GitHub Actions run `47503410280` on code head `b48e69db61fd00212b5b8e7e88fad80d3c6ec9d9`: Unit Tests and PostgreSQL Integration both passed.
-- Unit tests: 246 passed, including Soroush, Telegram, and Rubika cancellation-suppression regressions at AI-planning and pre-send boundaries. PostgreSQL integration: 29 passed.
+- GitHub Actions run `47503601939` on PR head `42908b8527147da38b44afbccf5863dd261f842b`: Unit Tests and PostgreSQL Integration both passed.
+- Unit tests: 246 passed, including Soroush, Telegram, and Rubika cancellation-suppression regressions at AI-planning and pre-send boundaries. PostgreSQL integration: 30 passed, including Soroush cancellation on PostgreSQL.
 - Reliability review fixed partial-startup cleanup in `PlatformRuntimeManager.start()`: an error starting a later thread now signals shutdown and joins already-started loops before propagating the error.
 - The implementation includes platform-scoped runtime, per-platform request quotas, owner-only diagnostics, and repaired test discovery. It remains a draft and is not production code.
 - Render production remains on `main`, Auto Deploy disabled. Latest observed live deploy: `32bd91f726d71f2558eff9fcd2c5a9d3a4bd31f7` (2026-12-01). No production deployment, environment-variable, credential, or database change was made during this checkpoint.

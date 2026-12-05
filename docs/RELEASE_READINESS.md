@@ -13,7 +13,7 @@ Last reviewed: 2026-12-05
 
 PR #66: https://github.com/seyedtahahashemi1391-arch/Neptonbot/pull/66
 
-Reviewed head: `92121bb81711e7ae21e5a4bbfa5d2f2fa94a5457` (one commit ahead of main at the verification checkpoint).
+Latest code commit verified: `409699720124ac58892dd4f8a3790720011c018b` (PR #66 remains based on main commit `28bd4e782409acf2c76e3f7128aa49369e5d3465`).
 
 Implemented in the PR:
 - Independent Telegram, Bale, and Rubika runtime alongside the existing Soroush runtime.
@@ -25,12 +25,13 @@ Implemented in the PR:
 - Per-user/per-platform request throttling shared across Soroush and added platforms; default 10 requests per 60 seconds with bounded configuration.
 - Owner-only status/diagnostics panel without a chat-content viewer.
 - Test discovery repairs and PostgreSQL integration coverage.
+- Runtime startup rollback: partial thread-start failures now stop and join already-started platform loops before propagating the error.
 
 ## Verification
 
-- GitHub Actions run `47497249134` on PR head `92121bb81711e7ae21e5a4bbfa5d2f2fa94a5457`: both required jobs completed successfully.
-- Unit tests: 240 passed, as recorded by PR #66.
-- PostgreSQL integration: passed, including the quota integration test.
+- GitHub Actions run `47498596111` on code commit `409699720124ac58892dd4f8a3790720011c018b`: both required jobs completed successfully.
+- Unit tests: 241 passed, including the partial-startup rollback regression test.
+- PostgreSQL integration: passed, including inbox atomicity, worker lifecycle, quota, runtime lease, and concurrent worker coverage.
 - Automated tests do not prove compatibility with live provider APIs or production readiness.
 
 ## Release blockers — do not bypass
@@ -43,7 +44,7 @@ Implemented in the PR:
 6. Implement and verify cancellation/suppression of an AI response already in progress. Current feedback `/cancel` does not prove in-flight AI cancellation.
 7. Configure Render's health-check path to `/health`. The endpoint is liveness-only; it does not prove database or provider readiness.
 8. Complete production-like backup/restore, alerting, and rollback tests.
-9. Rubika's official Bot API v3 endpoint, `offset_id` / `next_offset_id` cursor, `sendMessage` keypad fields, `setCommands` payload, and inbound update envelope have now been cross-checked against https://rubika.ir/botapi and https://rubika.ir/botapi/methods. The adapter mappings are covered by mocked tests. The remaining Rubika blocker is a real-token private-chat smoke test (receive, cursor advance, send, keypad, commands, restart/recovery). See `docs/PROVIDER_CONTRACTS.md`.
+9. Rubika's official Bot API v3 endpoint, `offset_id` / `next_offset_id` cursor, `sendMessage` keypad fields, `setCommands` payload, and inbound update envelope have been cross-checked against https://rubika.ir/botapi and https://rubika.ir/botapi/methods. The adapter mappings are covered by mocked tests. The remaining Rubika blocker is a real-token private-chat smoke test (receive, cursor advance, send, keypad, commands, restart/recovery). See `docs/PROVIDER_CONTRACTS.md`.
 
 ## Production checkpoint
 

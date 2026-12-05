@@ -3843,18 +3843,22 @@ def make_platform_plan_builder(platform_id):
             normalize_text("📊 وضعیت پلتفرم"),
             normalize_text("❔ راهنمای مدیریت"),
         }
-        rate_decision = "allowed"
         with db_connect() as db:
             storage = PlatformInboxStorage(db)
             admin_chat_id = storage.get_admin_chat_id(context)
             feedback_pending = storage.is_feedback_pending(context, chat_id)
-            if (
-                classification_text.strip()
-                and not feedback_pending
-                and command not in exempt_commands
-                and normalized not in exempt_buttons
-            ):
-                rate_decision = storage.consume_request_limit(
+
+        rate_decision = "allowed"
+        if (
+            classification_text.strip()
+            and not feedback_pending
+            and command not in exempt_commands
+            and normalized not in exempt_buttons
+        ):
+            # Use a fresh connection: PostgreSQL starts a transaction on reads,
+            # while the quota primitive owns its own atomic transaction.
+            with db_connect() as db:
+                rate_decision = PlatformInboxStorage(db).consume_request_limit(
                     context,
                     chat_id,
                     str(item["platform_queue_id"]),

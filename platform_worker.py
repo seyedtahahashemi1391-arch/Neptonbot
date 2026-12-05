@@ -92,6 +92,11 @@ class PlatformWorker:
         self.clock = clock
         self.retry_delay = float(retry_delay)
 
+    def _finish_cancelled(self, queue_id: str) -> bool:
+        if not self.storage.is_cancel_requested(self.context, queue_id):
+            return False
+        return self.storage.cancel_item(self.context, queue_id, self.worker_id)
+
     def process_once(self) -> str:
         """Process at most one queue item; return idle/sent/retry/uncertain."""
         now = float(self.clock())
@@ -106,12 +111,16 @@ class PlatformWorker:
             try:
                 result = self.plan_builder(item, history)
             except Exception as exc:
+                if self._finish_cancelled(queue_id):
+                    return "cancelled"
                 self.storage.retry_item(
                     self.context, queue_id, self.worker_id,
                     float(self.clock()) + self.retry_delay,
                     f"response planner failed: {type(exc).__name__}",
                 )
                 return "retry"
+            if self._finish_cancelled(queue_id):
+                return "cancelled"
             plan = result.get("response_plan") if isinstance(result, Mapping) else None
             admin_chat_id = self.storage.get_admin_chat_id(self.context)
             invalid_plan = (
@@ -137,6 +146,8 @@ class PlatformWorker:
                 feedback_action=result.get("feedback_action"),
             )
             if not saved:
+                if self._finish_cancelled(queue_id):
+                    return "cancelled"
                 raise PlatformWorkerError("claim lost before response plan was persisted")
             response_plan = list(plan)
             response_index = 0
@@ -163,6 +174,8 @@ class PlatformWorker:
             response_index = int(item.get("response_index") or 0)
 
         while response_index < len(response_plan):
+            if self._finish_cancelled(queue_id):
+                return "cancelled"
             lease_until = float(self.clock()) + PLATFORM_WORKER_LEASE_SECONDS
             if not self.storage.renew_claim(
                 self.context, queue_id, self.worker_id, lease_until
@@ -202,6 +215,8 @@ class PlatformWorker:
             if not self.storage.transition_delivery(
                 self.context, queue_id, response_index, "pending", "sending"
             ):
+                if self._finish_cancelled(queue_id):
+                    return "cancelled"
                 raise PlatformWorkerError("outbox receipt claim was lost")
 
             try:

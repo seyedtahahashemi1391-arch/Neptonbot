@@ -135,7 +135,7 @@ private-chat smoke test is still mandatory before activation. Rubika must never 
 - Unit tests: 246 passed, including Soroush, Telegram, and Rubika cancellation-suppression regressions at AI-planning and pre-send boundaries. PostgreSQL integration: 30 passed, including Soroush cancellation on PostgreSQL.
 - Reliability review fixed partial-startup cleanup in `PlatformRuntimeManager.start()`: an error starting a later thread now signals shutdown and joins already-started loops before propagating the error.
 - The implementation includes platform-scoped runtime, per-platform request quotas, owner-only diagnostics, and repaired test discovery. It remains a draft and is not production code.
-- Render production remains on `main`, Auto Deploy disabled. Latest observed live deploy: `32bd91f726d71f2558eff9fcd2c5a9d3a4bd31f7` (2026-12-01). No production deployment, environment-variable, credential, or database change was made during this checkpoint.
+- Render production remains on `main`, Auto Deploy disabled. Latest observed live deploy: `32bd91f726d71f2558eff9fcd2c5a9d3a4bd31f7` (2026-12-01). On 2026-12-05, `RUBIKA_ADMIN_CHAT_ID` was staged in Render with deployment disabled; no code deployment or database change was made.
 - Render service `Neptonbot` is Free with one instance. Its health-check path is empty although `GET /health` exists. The available Render connection did not expose a supported service-settings update action, so this remains an infrastructure task.
 - The queried 2026-12-04 to 2026-12-05 log window contained transient polling warnings and an Open-Meteo fallback warning, with no ERROR-level entries returned. This bounded query does not establish that no errors occurred outside the window.
 - Provider-backed tests, authoritative Soroush private-update contract, real owner chat IDs, backup/restore, alerting, and rollback remain release blockers. `/cancel` is detected during inbox persistence and suppresses an active response before delivery on all three platforms; if a provider send has already started, its outcome cannot be recalled. The AI API call itself may finish in the background, but its result is discarded.
@@ -148,3 +148,10 @@ Do not merge PR #66 or enable `NEPTON_MULTI_PLATFORM_ENABLED=1` until provider-b
 - Render service logs from the 2026-12-01 production boot explicitly report `PostgreSQL runtime lease acquired` and `PostgreSQL database initialized`. This confirms the live service selected its PostgreSQL backend; it is not falling back to local SQLite in that observed boot.
 - The Render workspace query returned no Render-managed Postgres instances. Therefore the database is not represented as a managed Postgres resource in this Render workspace; its external provider/ownership is not inferred from logs alone. The code accepts `DATABASE_URL`, including PostgreSQL-compatible pooler URLs.
 - No database rows, schema, credentials, or environment variables were read or changed during this verification.
+
+
+## Render environment audit — 2026-12-05
+
+- Confirmed environment-variable keys include `RUBIKA_ADMIN_CHAT_ID`; the value is staged with deployment disabled and will not affect the running process until an approved deploy.
+- `NEPTON_MULTI_PLATFORM_ENABLED` and `NEPTON_ACTIVE_PLATFORMS` are absent. Keep multi-platform activation disabled; Soroush remains on the legacy runtime.
+- No secret values were read. No merge or deploy was performed.

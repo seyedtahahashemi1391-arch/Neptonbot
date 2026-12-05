@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from tools import autopilot_agent
-from tools.autopilot_agent import (\n    PatchApplyError, allowed, ask, request_valid_patch, validate, validate_workspace_paths,\n)
+from tools.autopilot_agent import PatchApplyError, allowed, ask, request_valid_patch, validate, validate_workspace_paths
 
 
 class AutoPilotPathAllowlistTests(unittest.TestCase):

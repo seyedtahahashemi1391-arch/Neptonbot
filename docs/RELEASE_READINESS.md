@@ -41,7 +41,10 @@ Automated tests do not replace provider-backed integration tests.
 4. Verify the configured owner/admin chat ID independently on each platform.
 5. Verify the complete usage-limit behavior and ensure rejected requests do not create excessive outbound replies.
 6. Implement and verify cancellation of an in-flight AI response. Current `/cancel` handling cancels feedback flow; it does not yet prove interruption/suppression of an already-running AI request.
-7. Complete operational checks for backups and restore, health checks, alerts, and rollback under the actual production configuration.
+7. Configure Render's health-check path to `/health`. The endpoint exists and is a liveness-only probe, but the current Render service has an empty `healthCheckPath`; it does not verify database or provider readiness.
+8. Complete operational checks for backups and restore, alerts, and rollback under the actual production configuration.
+
+The currently observed Render service is on the Free plan with one instance. This is not a multi-instance high-availability deployment; scaling or plan changes are intentionally not performed here.
 
 ## Production safety checkpoint
 

@@ -343,6 +343,15 @@ class PlatformPollerTests(unittest.TestCase):
         """).fetchone()
         self.assertEqual(receipt["status"], "cancelled")
 
+        self.assertEqual(self.db.execute("""
+            SELECT COUNT(*) AS n FROM platform_message_queue
+            WHERE platform_id='telegram' AND platform_queue_id='10'
+        """).fetchone()["n"], 0)
+        self.assertEqual(self.db.execute("""
+            SELECT COUNT(*) AS n FROM platform_cancel_requests
+            WHERE platform_id='telegram' AND platform_queue_id='10'
+        """).fetchone()["n"], 0)
+
     def test_poll_once_persists_platform_scoped_inbox_and_cursor(self):
         adapter = FakeAdapter(UpdateBatch(
             messages=(NormalizedMessage("telegram", 10, "chat-1", "hello"),),

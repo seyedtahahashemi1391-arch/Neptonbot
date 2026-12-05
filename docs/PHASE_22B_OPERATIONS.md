@@ -80,9 +80,7 @@ skips only that provider and does not prevent the others from starting.
 For a cautious rollout, start with one provider, verify it, then add the next
 provider to the list. The final configuration can run both external
 providers concurrently alongside Soroush's existing legacy runtime.
-Admin chat IDs must be configured out-of-band; there is no
-first-user-wins admin claiming mechanism. If no admin ID is configured for a
-platform, its admin-only commands and feedback forwarding remain unavailable.
+Admin chat IDs are never claimed from the first incoming user. Telegram requires its owner ID before startup. Rubika may start without `RUBIKA_ADMIN_CHAT_ID` in a restricted bootstrap mode: `/id` replies only to the requesting private chat with that chat's own ID; admin-only commands and feedback forwarding remain disabled until the owner adds the returned `b0...` ID to `RUBIKA_ADMIN_CHAT_ID` and restarts the service.
 
 Tokens must be configured as encrypted environment secrets in the hosting
 provider. Never commit tokens, put them in source files, include them in logs,

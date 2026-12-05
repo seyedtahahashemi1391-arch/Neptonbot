@@ -1932,7 +1932,7 @@ def _start_platform_runtime():
                 logger.warning(
                     "Rubika is starting in owner-ID bootstrap mode; admin-only features remain disabled"
                 )
-            if platform_id == "rubika" and not configured_admin.startswith("b0"):
+            if platform_id == "rubika" and configured_admin and not configured_admin.startswith("b0"):
                 raise ValueError("RUBIKA_ADMIN_CHAT_ID must be a private b0 chat identifier")
             if platform_id == "rubika":
                 from platform_transports import create_registered_rubika_adapter

@@ -217,7 +217,7 @@ class PlatformPollerTests(unittest.TestCase):
 
     def test_platform_worker_rejects_adapter_from_another_platform(self):
         class WrongAdapter:
-            platform_id = "bale"
+            platform_id = "rubika"
         with self.assertRaisesRegex(ValueError, "does not match"):
             PlatformWorker(
                 context=PlatformRuntimeContext("telegram"),
@@ -250,11 +250,11 @@ class PlatformPollerTests(unittest.TestCase):
 
     def test_poll_once_does_not_fetch_without_platform_lease(self):
         self.assertTrue(acquire_platform_runtime_lease(
-            self.db, "bale", "other-owner", 100.0, 180.0
+            self.db, "rubika", "other-owner", 100.0, 180.0
         ))
         adapter = FakeAdapter(UpdateBatch((), None))
         poller = PlatformPoller(
-            platform_id="bale", adapter=adapter, db_factory=self.db_factory,
+            platform_id="rubika", adapter=adapter, db_factory=self.db_factory,
             owner_id="this-owner", clock=lambda: 101.0,
         )
         self.assertEqual(poller.poll_once(), 0)
@@ -262,7 +262,7 @@ class PlatformPollerTests(unittest.TestCase):
 
     def test_poll_once_rejects_cross_platform_messages(self):
         adapter = FakeAdapter(UpdateBatch(
-            messages=(NormalizedMessage("bale", 5, "chat-1", "wrong platform"),),
+            messages=(NormalizedMessage("rubika", 5, "chat-1", "wrong platform"),),
             next_offset=6,
         ))
         times = iter((100.0, 101.0))

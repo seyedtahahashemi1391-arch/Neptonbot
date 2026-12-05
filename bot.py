@@ -3863,10 +3863,24 @@ def make_platform_plan_builder(platform_id):
                     "SELECT COUNT(*) AS n FROM platform_delivery_outbox WHERE platform_id=? AND status='uncertain'",
                     (platform_id,),
                 ).fetchone()["n"]
+            manager = _platform_runtime_manager
+            runtime = manager.snapshot() if manager is not None else {
+                "started": False, "threads_alive": 0, "errors": {},
+            }
+            platform_errors = {
+                key: value for key, value in runtime.get("errors", {}).items()
+                if key.startswith(platform_id + ":")
+            }
+            error_summary = (
+                ", ".join(f"{key.rsplit(':', 1)[-1]}={value}" for key, value in sorted(platform_errors.items()))
+                if platform_errors else "ندارد"
+            )
             return (
                 f"📊 وضعیت {platform_id}\\n"
+                f"Runtime: {'فعال' if runtime.get('started') else 'غیرفعال'} | Thread: {runtime.get('threads_alive', 0)}\\n"
                 f"در انتظار: {pending} | در حال پردازش: {processing}\\n"
-                f"پیام‌های نیازمند بررسی: {dead} | ارسال نامشخص: {uncertain}"
+                f"پیام‌های نیازمند بررسی: {dead} | ارسال نامشخص: {uncertain}\\n"
+                f"خطاهای فعال: {error_summary}"
             )
         return None
 

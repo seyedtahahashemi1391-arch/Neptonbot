@@ -145,6 +145,16 @@ class PlatformRuntimeStorage(Protocol):
     ) -> str | None:
         ...
 
+    def is_cancel_requested(
+        self, context: PlatformRuntimeContext, queue_id: str
+    ) -> bool:
+        ...
+
+    def cancel_item(
+        self, context: PlatformRuntimeContext, queue_id: str, worker_id: str
+    ) -> bool:
+        ...
+
     def set_admin_chat_id(
         self, context: PlatformRuntimeContext, chat_id: str | int | None
     ) -> bool:
@@ -388,6 +398,26 @@ class PlatformInboxStorage:
         if not isinstance(context, PlatformRuntimeContext):
             raise TypeError("context must be a PlatformRuntimeContext")
         return get_platform_admin_chat_id(self._db, context.platform_id)
+
+    def is_cancel_requested(
+        self, context: PlatformRuntimeContext, queue_id: str
+    ) -> bool:
+        from platform_storage import is_platform_cancel_requested
+
+        if not isinstance(context, PlatformRuntimeContext):
+            raise TypeError("context must be a PlatformRuntimeContext")
+        return is_platform_cancel_requested(self._db, context.platform_id, queue_id)
+
+    def cancel_item(
+        self, context: PlatformRuntimeContext, queue_id: str, worker_id: str
+    ) -> bool:
+        from platform_storage import cancel_platform_item
+
+        if not isinstance(context, PlatformRuntimeContext):
+            raise TypeError("context must be a PlatformRuntimeContext")
+        return cancel_platform_item(
+            self._db, context.platform_id, queue_id, worker_id
+        )
 
     def set_admin_chat_id(
         self, context: PlatformRuntimeContext, chat_id: str | int | None

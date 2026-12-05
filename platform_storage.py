@@ -1009,6 +1009,10 @@ def dead_letter_platform_item(
             (reason or row["last_error"] or "retry limit reached")[:500], time.time(),
         ))
         db.execute("""
+            DELETE FROM platform_cancel_requests
+            WHERE platform_id = ? AND platform_queue_id = ?
+        """, (platform_id, queue_id))
+        db.execute("""
             DELETE FROM platform_message_queue
             WHERE platform_id = ? AND platform_queue_id = ?
               AND status = 'processing' AND locked_by = ?

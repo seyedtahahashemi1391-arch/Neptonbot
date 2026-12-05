@@ -140,7 +140,10 @@ class NeptonPlatformCore:
                 message = "ارسال نظر لغو شد."
                 base["feedback_action"] = "clear"
             else:
-                message = "در حال حاضر در مرحلهٔ ارسال نظر نیستی."
+                message = (
+                    "درخواست لغو بررسی شد. اگر پاسخ هنوز در حال تولید بود، ارسال آن متوقف می‌شود؛ "
+                    "پیامی که قبلاً به سرویس پیام‌رسان تحویل شده باشد قابل بازگردانی نیست."
+                )
             base["response_plan"] = [self._part(chat_id, message)]
             return base
         if feedback_trigger:

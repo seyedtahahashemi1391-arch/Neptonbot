@@ -191,6 +191,13 @@ class PlatformInboxAdapterTests(unittest.TestCase):
             )
         """)
         self.db.execute("""
+            CREATE TABLE platform_cancel_requests (
+                platform_id TEXT NOT NULL, platform_queue_id TEXT NOT NULL,
+                requested_at REAL NOT NULL,
+                PRIMARY KEY(platform_id, platform_queue_id)
+            )
+        """)
+        self.db.execute("""
             CREATE TABLE platform_admin_identity (
                 platform_id TEXT PRIMARY KEY, platform_chat_id TEXT NOT NULL
             )

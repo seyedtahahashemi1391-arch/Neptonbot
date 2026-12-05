@@ -163,7 +163,35 @@ def validate(patch):
         raise RuntimeError("Only regular non-executable files may be added")
     p = subprocess.run(["git","apply","--check","-"], cwd=ROOT, input=patch, text=True, capture_output=True)
     if p.returncode:
-        raise RuntimeError("Generated patch does not apply cleanly")
+        detail = (p.stderr or p.stdout or "git apply --check rejected the diff").strip()
+        raise PatchApplyError("Generated patch does not apply cleanly: " + detail[-1500:])
+
+class PatchApplyError(RuntimeError):
+    """A syntactically valid, allowlisted patch failed git apply --check."""
+
+def request_valid_patch(task, source):
+    """Ask once, then allow one constrained repair attempt for an apply-context mismatch."""
+    result = ask(task, source)
+    patch = result["patch"].strip()
+    if not patch:
+        return result
+    try:
+        validate(patch)
+    except PatchApplyError as first_error:
+        repair_task = (
+            task[:10000]
+            + "\n\nPATCH REPAIR REQUIRED (one attempt only): Your previous diff failed "
+              "git apply --check against the exact repository checkout. Return a newly generated "
+              "complete unified diff using exact paths and context from the supplied source. "
+              "Do not reuse stale line numbers or guessed context. Do not broaden the change. "
+              "The validation diagnostic is: "
+            + str(first_error)[-1500:]
+        )
+        result = ask(repair_task, source)
+        if not result["patch"].strip():
+            return result
+        validate(result["patch"].strip())
+    return result
 
 def main():
     if not ACCOUNT or not TOKEN:
@@ -178,12 +206,11 @@ def main():
     if not task.strip():
         print("Paused: AUTOPILOT.md contains no task policy.")
         return 0
-    result = ask(task, context())
+    result = request_valid_patch(task, context())
     patch, summary = result["patch"].strip(), result["summary"].strip()[:160]
     if not patch:
         print("No safe, evidence-backed change found; no PR created.")
         return 0
-    validate(patch)
     applied = subprocess.run(["git","apply","-"], cwd=ROOT, input=patch, text=True, capture_output=True)
     if applied.returncode:
         raise RuntimeError("Patch application failed")

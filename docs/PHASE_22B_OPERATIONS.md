@@ -1,0 +1,149 @@
+# Phase 22B platform integration notes
+
+## Latest feature-branch verification — 2026-12-02
+
+- Current PR #57 head: `6737078b9d788b817bf9a9caa46b0d335cee63a2`. GitHub Actions run `46413278431` completed successfully: both `unit-tests` and `postgres-integration` concluded `success`.
+- The Soroush legacy parser and adapter now require an explicit `private` chat discriminator and reject `channel_post`, group, supergroup, channel, and unclassified envelopes. This is deliberately fail-closed; compatibility with the actual Soroush private-update envelope remains unverified and is a release blocker until a sanitized inbound sample or authoritative schema confirms it.
+- The earlier smoke test confirmed one private `/start` response but did not capture the raw inbound update. Do not treat that response as proof that the new strict parser is compatible with the provider's real payload.
+- The Telegram adapter rejects group, channel, and unclassified chats. Rubika accepts only private `b0` chat identifiers. Real provider-backed tests remain outstanding.
+- PR #57 is still a draft and is not deployed. Production remains on the separate `main` branch; no production code, runtime settings, credentials, or deployment were changed by this verification.
+
+## Production verification checkpoint — 2026-11-30
+
+This section records the independently checked repository and Render state.
+It is an operational snapshot, not an activation approval.
+
+- Production branch: `main`
+- Production commit: `1aff33faad301f80e4bfc3cc7be5e2be8cfa69fc`
+- Production application version: `3.3.24`
+- Render service: `Neptonbot` (`srv-dbq4l0bl550s739icnog`)
+- Latest Render deploy: `dep-dc6l0errjlhs73a63n4g`, status `live`
+- Latest production GitHub Actions run: `46400615402`; Unit Tests and PostgreSQL Integration both succeeded.
+- Render runtime logs after the 2026-11-30 10:31 UTC deployment show PostgreSQL initialization, three queue workers started, Soroush polling started, and no error-level entries in the queried post-deploy window.
+- Render currently has no configured HTTP health-check path, although the application exposes `GET /health`.
+- The selected Render workspace returned no Render-managed PostgreSQL instances. The database is therefore not identified as a Render-managed database by this check; do not infer its provider from the application log alone.
+
+### Release and privacy gates
+
+- Production remains Soroush-only. The multi-platform feature is isolated in draft PR #57 and has not been merged or deployed.
+- PR #57 head at the time of this checkpoint: `66d83d9b995a869e83ce3a4d2e8b739ab123ca5c`; its latest CI run `46410044595` passed both Unit Tests and PostgreSQL Integration.
+- The Soroush production parser on `main` does not currently enforce private-chat-only filtering. The PR branch now requires an explicit `private` chat type in the legacy Soroush `extract_message()` path and rejects group, supergroup, channel, channel-post, and unclassified envelopes; unit tests and PostgreSQL integration passed on commit `5f6d94e`. However, an authoritative Soroush Bot API update-schema reference or a captured sanitized private update has not yet been verified. Treat this as a fail-closed code change with a compatibility risk until the actual private update shape is confirmed. Do not merge/deploy this change to production before that verification and a post-change private `/start` smoke test.
+- Telegram adapters on the PR branch reject group, channel, and unclassified chats. Rubika accepts only private `b0` chat identifiers.
+- Historical Render error logs include database-cleanup failures, queue items moved to dead-letter storage, and at least one uncertain-delivery quarantine before the latest deploy. The post-deploy error query was empty, but current dead-letter counts and their causes still require a database-level audit.
+- Live provider-backed tests have not been completed. Do not add provider tokens to source control or chat. Configure them only as encrypted host secrets when a controlled provider test is approved.
+- The Rubika Bot API v3 transport remains provisional until its official request/response contract is independently verified and a real-token smoke test succeeds.
+
+No production environment variables, provider credentials, deployment settings, or live runtime code were changed by this checkpoint.
+
+## Current safety boundary
+
+The production runtime remains Soroush-only unless the explicit
+`NEPTON_MULTI_PLATFORM_ENABLED=1` activation flag is set. The feature branch
+contains a supervised opt-in Telegram/Rubika runtime, but it is not enabled by
+default. Importing modules or constructing the registry does not send requests,
+register commands, poll updates, or start workers.
+
+Do not enable the activation flag until a controlled rollout is approved.
+Platform-scoped inbox, history, feedback, admin identity, queue and outbox
+storage are used by the opt-in workers. Soroush continues using its established
+legacy runtime path; no Soroush cutover is performed by this branch.
+
+## Telegram transport configuration
+
+The feature branch includes a `PlatformPoller`, outbox-aware
+`PlatformWorker`, exclusive per-platform runtime leases, a supervised
+`PlatformRuntimeManager`, a provider-neutral `NeptonPlatformCore`, and an
+isolated Rubika Bot API v3 HTTP transport.
+The core consumes only the history passed by the platform worker and obtains
+admin/feedback state using the same platform ID. The bot bridge reuses the
+existing Nepton AI, fixed answers, creator answer, and supported command
+services without querying Soroush conversation history for Telegram.
+The supervisor owns poller/worker loops, bounded backoff, stop/join behavior,
+and polling-lease release. The opt-in startup path registers provider commands
+and starts only providers with configured tokens.
+
+The Telegram transport factory reads only its own token environment variable:
+
+- Telegram token: `TELEGRAM_BOT_TOKEN`
+- Rubika Bot API v3 token: `RUBIKA_BOT_TOKEN`
+- Telegram private admin chat ID: `TELEGRAM_ADMIN_CHAT_ID`
+- Rubika private admin chat ID (must begin with `b0`): `RUBIKA_ADMIN_CHAT_ID`
+- Global activation switch: `NEPTON_MULTI_PLATFORM_ENABLED=1`
+- Independent provider selector: `NEPTON_ACTIVE_PLATFORMS=telegram,rubika`
+- Legacy single-provider selector remains supported: `NEPTON_ACTIVE_PLATFORM=telegram`
+
+Leave the activation switch unset (or set to `0`) to keep production
+Soroush-only. When enabled, `NEPTON_ACTIVE_PLATFORMS` may select any comma-separated
+combination of `telegram` and `rubika`; each provider is configured
+and supervised independently. A missing token or provider initialization error
+skips only that provider and does not prevent the others from starting.
+For a cautious rollout, start with one provider, verify it, then add the next
+provider to the list. The final configuration can run both external
+providers concurrently alongside Soroush's existing legacy runtime.
+Admin chat IDs are never claimed from the first incoming user. Telegram requires its owner ID before startup. Rubika may start without `RUBIKA_ADMIN_CHAT_ID` in a restricted bootstrap mode: `/id` replies only to the requesting private chat with that chat's own ID; admin-only commands and feedback forwarding remain disabled until the owner adds the returned `b0...` ID to `RUBIKA_ADMIN_CHAT_ID` and restarts the service.
+
+Tokens must be configured as encrypted environment secrets in the hosting
+provider. Never commit tokens, put them in source files, include them in logs,
+or paste them into issue/PR text.
+
+The default Telegram request timeout is 35 seconds to exceed its adapter's
+25-second long-poll timeout. Rubika uses its own 25-second HTTP timeout. Bot API error envelopes are returned as structured
+responses; they are not silently treated as success.
+
+## Test commands
+
+```bash
+python -m unittest tests.test_platform_registry tests.test_platform_transports -v
+python -m unittest discover -s tests -v
+PYTHONPATH=. python tests/postgres_integration.py
+```
+
+## Remaining before activation
+
+1. Confirm all current GitHub Actions Unit Tests and PostgreSQL Integration
+   jobs are green on the latest feature-branch commit.
+2. Run provider-backed end-to-end tests with private test chats and real
+   Telegram/Rubika credentials; verify inbound polling, reply delivery,
+   admin feedback, reset, restart recovery, and duplicate suppression.
+3. Validate provider-specific command-menu and reply-markup compatibility
+   against live Telegram bots.
+4. Independently verify the Rubika v3 endpoint, payloads, response envelopes,
+   command registration and keypad compatibility against authoritative
+   provider documentation, then run a real-token smoke test. Do not reuse the
+   Telegram transport.
+5. Perform controlled activation one provider at a time, in the agreed order:
+   Soroush, Telegram, then Rubika. Merge/deploy only after explicit
+   approval.
+
+The platform core currently supports start/help, reset, admin-only status,
+feedback/cancel (including durable suppression of a response being generated), creator/fixed answers, AI replies with platform-scoped history,
+and live search/weather/market commands. The weather interaction is currently
+single-command (`/weather CITY`) rather than the old multi-turn city prompt.
+
+Rubika uses its own authenticated Bot API v3 transport and adapter. The
+adapter accepts only private `b0` chat identifiers, maps `StartedBot` to
+`/start`, and translates shared reply keyboards to native chat keypads.
+The endpoint and response contract were cross-checked against the published
+Bot API v3 reference. Mocked tests cover the adapter mappings, but a real-token
+private-chat smoke test is still mandatory before activation. Rubika must never reuse the Telegram transport.
+
+
+## Current release checkpoint — 2026-12-05 (PR #66)
+
+- GitHub Actions run `47503601939` on PR head `42908b8527147da38b44afbccf5863dd261f842b`: Unit Tests and PostgreSQL Integration both passed.
+- Unit tests: 246 passed, including Soroush, Telegram, and Rubika cancellation-suppression regressions at AI-planning and pre-send boundaries. PostgreSQL integration: 30 passed, including Soroush cancellation on PostgreSQL.
+- Reliability review fixed partial-startup cleanup in `PlatformRuntimeManager.start()`: an error starting a later thread now signals shutdown and joins already-started loops before propagating the error.
+- The implementation includes platform-scoped runtime, per-platform request quotas, owner-only diagnostics, and repaired test discovery. It remains a draft and is not production code.
+- Render production remains on `main`, Auto Deploy disabled. Latest observed live deploy: `32bd91f726d71f2558eff9fcd2c5a9d3a4bd31f7` (2026-12-01). No production deployment, environment-variable, credential, or database change was made during this checkpoint.
+- Render service `Neptonbot` is Free with one instance. Its health-check path is empty although `GET /health` exists. The available Render connection did not expose a supported service-settings update action, so this remains an infrastructure task.
+- The queried 2026-12-04 to 2026-12-05 log window contained transient polling warnings and an Open-Meteo fallback warning, with no ERROR-level entries returned. This bounded query does not establish that no errors occurred outside the window.
+- Provider-backed tests, authoritative Soroush private-update contract, real owner chat IDs, backup/restore, alerting, and rollback remain release blockers. `/cancel` is detected during inbox persistence and suppresses an active response before delivery on all three platforms; if a provider send has already started, its outcome cannot be recalled. The AI API call itself may finish in the background, but its result is discarded.
+
+Do not merge PR #66 or enable `NEPTON_MULTI_PLATFORM_ENABLED=1` until provider-backed and operational blockers are closed. CI success is necessary but not sufficient for production activation.
+
+
+## Database backend verification — 2026-12-05
+
+- Render service logs from the 2026-12-01 production boot explicitly report `PostgreSQL runtime lease acquired` and `PostgreSQL database initialized`. This confirms the live service selected its PostgreSQL backend; it is not falling back to local SQLite in that observed boot.
+- The Render workspace query returned no Render-managed Postgres instances. Therefore the database is not represented as a managed Postgres resource in this Render workspace; its external provider/ownership is not inferred from logs alone. The code accepts `DATABASE_URL`, including PostgreSQL-compatible pooler URLs.
+- No database rows, schema, credentials, or environment variables were read or changed during this verification.

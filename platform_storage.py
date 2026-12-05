@@ -1,8 +1,9 @@
-"""Additive, platform-scoped durable state primitives.
+"""Platform-scoped durable state primitives.
 
-The production Soroush path remains authoritative. These shadow tables are
-backfilled idempotently and are not read by live workers until a separately
-reviewed, atomic queue/inbox/outbox migration is completed.
+The legacy Soroush queue remains authoritative for existing production
+traffic. The request-limit table is shared by the legacy Soroush worker and
+the opt-in platform workers; the platform inbox/queue/outbox tables are used
+only when the multi-platform runtime is explicitly enabled.
 """
 from __future__ import annotations
 
@@ -14,6 +15,11 @@ from contextlib import contextmanager
 from typing import Any, Iterator
 
 _PLATFORM_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
+
+
+def _has_open_transaction(db: Any) -> bool:
+    state = getattr(db, "in_transaction", False)
+    return bool(state() if callable(state) else state)
 
 
 def _platform_id(value: str) -> str:
@@ -86,6 +92,42 @@ def initialize_platform_storage(db: Any) -> None:
         )
     """)
 
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS platform_cancel_requests (
+            platform_id TEXT NOT NULL,
+            platform_queue_id TEXT NOT NULL,
+            requested_at DOUBLE PRECISION NOT NULL,
+            PRIMARY KEY(platform_id, platform_queue_id)
+        )
+    """)
+
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS platform_admin_identity (
+            platform_id TEXT PRIMARY KEY,
+            platform_chat_id TEXT NOT NULL
+        )
+    """)
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS platform_request_limits (
+            platform_id TEXT NOT NULL,
+            platform_chat_id TEXT NOT NULL,
+            window_started_at DOUBLE PRECISION NOT NULL,
+            request_count INTEGER NOT NULL DEFAULT 0,
+            last_queue_id TEXT,
+            last_decision TEXT,
+            last_denied_notice_at DOUBLE PRECISION,
+            PRIMARY KEY (platform_id, platform_chat_id)
+        )
+    """)
+
+    db.execute("""
+        INSERT INTO platform_admin_identity(platform_id, platform_chat_id)
+        SELECT 'soroush', value
+        FROM bot_state
+        WHERE key = 'admin_chat_id' AND value IS NOT NULL AND value <> ''
+        ON CONFLICT(platform_id) DO NOTHING
+    """)
+
     # Preserve the Soroush cursor exactly as text: other providers may use
     # opaque cursors that must never be parsed or incremented.
     db.execute("""
@@ -122,6 +164,84 @@ def initialize_platform_storage(db: Any) -> None:
         WHERE 1 = 1
         ON CONFLICT(platform_id, platform_chat_id) DO NOTHING
     """)
+
+
+def acquire_platform_runtime_lease(
+    db: Any,
+    platform_id: str,
+    owner_id: str,
+    now: float,
+    lease_seconds: float = 180.0,
+) -> bool:
+    """Atomically acquire an exclusive runtime lease for one platform."""
+    platform_id = _platform_id(platform_id)
+    if not isinstance(owner_id, str) or not owner_id or len(owner_id) > 256:
+        raise ValueError("owner_id must contain 1..256 characters")
+    if isinstance(now, bool) or not isinstance(now, (int, float)) or not math.isfinite(float(now)):
+        raise ValueError("now must be a finite timestamp")
+    if isinstance(lease_seconds, bool) or not isinstance(lease_seconds, (int, float)):
+        raise ValueError("lease_seconds must be a positive finite number")
+    if not math.isfinite(float(lease_seconds)) or float(lease_seconds) <= 0:
+        raise ValueError("lease_seconds must be a positive finite number")
+    now = float(now)
+    lease_until = now + float(lease_seconds)
+    with platform_transaction(db):
+        result = db.execute("""
+            INSERT INTO platform_runtime_leases(
+                platform_id, owner_id, lease_until, updated_at
+            ) VALUES(?, ?, ?, ?)
+            ON CONFLICT(platform_id) DO UPDATE SET
+                owner_id = excluded.owner_id,
+                lease_until = excluded.lease_until,
+                updated_at = excluded.updated_at
+            WHERE platform_runtime_leases.lease_until <= ?
+               OR platform_runtime_leases.owner_id = excluded.owner_id
+        """, (platform_id, owner_id, lease_until, now, now))
+        return result.rowcount == 1
+
+
+def renew_platform_runtime_lease(
+    db: Any,
+    platform_id: str,
+    owner_id: str,
+    now: float,
+    lease_seconds: float = 180.0,
+) -> bool:
+    """Extend a lease only while its current owner still holds it."""
+    platform_id = _platform_id(platform_id)
+    if not isinstance(owner_id, str) or not owner_id or len(owner_id) > 256:
+        raise ValueError("owner_id must contain 1..256 characters")
+    if isinstance(now, bool) or not isinstance(now, (int, float)) or not math.isfinite(float(now)):
+        raise ValueError("now must be a finite timestamp")
+    if isinstance(lease_seconds, bool) or not isinstance(lease_seconds, (int, float)):
+        raise ValueError("lease_seconds must be a positive finite number")
+    if not math.isfinite(float(lease_seconds)) or float(lease_seconds) <= 0:
+        raise ValueError("lease_seconds must be a positive finite number")
+    now = float(now)
+    with platform_transaction(db):
+        result = db.execute("""
+            UPDATE platform_runtime_leases
+            SET lease_until = ?, updated_at = ?
+            WHERE platform_id = ? AND owner_id = ? AND lease_until > ?
+        """, (now + float(lease_seconds), now, platform_id, owner_id, now))
+        return result.rowcount == 1
+
+
+def release_platform_runtime_lease(
+    db: Any, platform_id: str, owner_id: str, now: float
+) -> bool:
+    """Release only the lease owned by the caller; never another runtime's."""
+    platform_id = _platform_id(platform_id)
+    if not isinstance(owner_id, str) or not owner_id or len(owner_id) > 256:
+        raise ValueError("owner_id must contain 1..256 characters")
+    if isinstance(now, bool) or not isinstance(now, (int, float)) or not math.isfinite(float(now)):
+        raise ValueError("now must be a finite timestamp")
+    with platform_transaction(db):
+        result = db.execute("""
+            DELETE FROM platform_runtime_leases
+            WHERE platform_id = ? AND owner_id = ?
+        """, (platform_id, owner_id))
+        return result.rowcount == 1
 
 
 def get_platform_cursor(db: Any, platform_id: str) -> str | None:
@@ -166,6 +286,109 @@ def mark_platform_update_processed(
     """, (platform_id, normalized_id, float(processed_at)))
     return result.rowcount > 0
 
+
+def get_platform_admin_chat_id(db: Any, platform_id: str) -> str | None:
+    platform_id = _platform_id(platform_id)
+    row = db.execute("""
+        SELECT platform_chat_id FROM platform_admin_identity
+        WHERE platform_id = ?
+    """, (platform_id,)).fetchone()
+    return str(row["platform_chat_id"]) if row is not None else None
+
+
+def set_platform_admin_chat_id(
+    db: Any, platform_id: str, chat_id: str | int | None
+) -> bool:
+    platform_id = _platform_id(platform_id)
+    if chat_id is None:
+        if _has_open_transaction(db):
+            return db.execute(
+                "DELETE FROM platform_admin_identity WHERE platform_id = ?",
+                (platform_id,),
+            ).rowcount > 0
+        with platform_transaction(db):
+            return db.execute(
+                "DELETE FROM platform_admin_identity WHERE platform_id = ?",
+                (platform_id,),
+            ).rowcount > 0
+    normalized_chat_id = _chat_id(chat_id)
+    if _has_open_transaction(db):
+        db.execute("""
+            INSERT INTO platform_admin_identity(platform_id, platform_chat_id)
+            VALUES(?, ?)
+            ON CONFLICT(platform_id) DO UPDATE SET
+                platform_chat_id = excluded.platform_chat_id
+        """, (platform_id, normalized_chat_id))
+    else:
+        with platform_transaction(db):
+            db.execute("""
+                INSERT INTO platform_admin_identity(platform_id, platform_chat_id)
+                VALUES(?, ?)
+                ON CONFLICT(platform_id) DO UPDATE SET
+                    platform_chat_id = excluded.platform_chat_id
+            """, (platform_id, normalized_chat_id))
+    return True
+
+
+def consume_platform_request_limit(
+    db: Any, platform_id: str, chat_id: str | int, queue_id: str | int,
+    now: float, max_requests: int, window_seconds: float,
+) -> str:
+    """Apply a per-platform, per-private-chat fixed-window request quota.
+
+    Returns allowed, notice, or silent. Reprocessing the same queue item
+    returns its original decision, so retries do not consume quota twice.
+    """
+    platform_id = _platform_id(platform_id)
+    chat_id = _chat_id(chat_id)
+    queue_id = _platform_queue_id(queue_id)
+    if isinstance(now, bool) or not isinstance(now, (int, float)) or not math.isfinite(float(now)):
+        raise ValueError("now must be a finite timestamp")
+    if isinstance(max_requests, bool) or not isinstance(max_requests, int) or not 1 <= max_requests <= 10000:
+        raise ValueError("max_requests must be between 1 and 10000")
+    if isinstance(window_seconds, bool) or not isinstance(window_seconds, (int, float)) or not math.isfinite(float(window_seconds)) or not 1 <= window_seconds <= 86400:
+        raise ValueError("window_seconds must be between 1 and 86400")
+    now = float(now)
+    window_seconds = float(window_seconds)
+    with platform_transaction(db):
+        db.execute("""
+            INSERT INTO platform_request_limits(
+                platform_id, platform_chat_id, window_started_at, request_count,
+                last_queue_id, last_decision, last_denied_notice_at
+            ) VALUES(?, ?, ?, 0, NULL, NULL, NULL)
+            ON CONFLICT(platform_id, platform_chat_id) DO NOTHING
+        """, (platform_id, chat_id, now))
+        lock_suffix = " FOR UPDATE" if getattr(db, "is_postgres", False) else ""
+        row = db.execute("""
+            SELECT window_started_at, request_count, last_queue_id,
+                   last_decision, last_denied_notice_at
+            FROM platform_request_limits
+            WHERE platform_id = ? AND platform_chat_id = ?
+        """ + lock_suffix, (platform_id, chat_id)).fetchone()
+        if row["last_queue_id"] == queue_id and row["last_decision"] in {"allowed", "notice", "silent"}:
+            return str(row["last_decision"])
+        window_started_at = float(row["window_started_at"])
+        request_count = int(row["request_count"] or 0)
+        last_notice = row["last_denied_notice_at"]
+        if now < window_started_at or now - window_started_at >= window_seconds:
+            window_started_at = now
+            request_count = 0
+            last_notice = None
+        if request_count < max_requests:
+            request_count += 1
+            decision = "allowed"
+        elif last_notice is None or now - float(last_notice) >= window_seconds:
+            decision = "notice"
+            last_notice = now
+        else:
+            decision = "silent"
+        db.execute("""
+            UPDATE platform_request_limits
+            SET window_started_at = ?, request_count = ?, last_queue_id = ?,
+                last_decision = ?, last_denied_notice_at = ?
+            WHERE platform_id = ? AND platform_chat_id = ?
+        """, (window_started_at, request_count, queue_id, decision, last_notice, platform_id, chat_id))
+    return decision
 
 def set_platform_feedback_pending(
     db: Any, platform_id: str, chat_id: str | int, pending: bool
@@ -307,12 +530,21 @@ def renew_platform_claim(
         raise ValueError("lease_until must be a finite future timestamp")
     if not math.isfinite(float(lease_until)) or float(lease_until) <= time.time():
         raise ValueError("lease_until must be a finite future timestamp")
-    changed = db.execute("""
-        UPDATE platform_message_queue
-        SET lease_until = ?
-        WHERE platform_id = ? AND platform_queue_id = ?
-          AND status = 'processing' AND locked_by = ?
-    """, (float(lease_until), platform_id, queue_id, worker_id)).rowcount
+    if _has_open_transaction(db):
+        changed = db.execute("""
+            UPDATE platform_message_queue
+            SET lease_until = ?
+            WHERE platform_id = ? AND platform_queue_id = ?
+              AND status = 'processing' AND locked_by = ?
+        """, (float(lease_until), platform_id, queue_id, worker_id)).rowcount
+    else:
+        with platform_transaction(db):
+            changed = db.execute("""
+                UPDATE platform_message_queue
+                SET lease_until = ?
+                WHERE platform_id = ? AND platform_queue_id = ?
+                  AND status = 'processing' AND locked_by = ?
+            """, (float(lease_until), platform_id, queue_id, worker_id)).rowcount
     return changed == 1
 
 
@@ -383,6 +615,11 @@ def persist_platform_response_plan(
             WHERE platform_id = ? AND platform_queue_id = ?
               AND status = 'processing' AND locked_by = ?
               AND response_plan IS NULL
+              AND NOT EXISTS (
+                  SELECT 1 FROM platform_cancel_requests c
+                  WHERE c.platform_id = platform_message_queue.platform_id
+                    AND c.platform_queue_id = platform_message_queue.platform_queue_id
+              )
         """, (
             serialized, history_user, history_assistant,
             1 if clear_history else 0, feedback_action, float(lease_until),
@@ -458,15 +695,36 @@ def transition_platform_delivery(
         last_error = None
 
     attempts_sql = ", attempts = attempts + 1" if (expected_status, new_status) == ("pending", "sending") else ""
-    changed = db.execute(f"""
-        UPDATE platform_delivery_outbox
-        SET status = ?, updated_at = ?, last_error = ?{attempts_sql}
-        WHERE platform_id = ? AND platform_queue_id = ?
-          AND response_index = ? AND status = ?
-    """, (
-        new_status, now, last_error, platform_id, queue_id,
-        response_index, expected_status,
-    )).rowcount
+    cancel_guard = ""
+    if (expected_status, new_status) == ("pending", "sending"):
+        cancel_guard = """
+            AND NOT EXISTS (
+                SELECT 1 FROM platform_cancel_requests c
+                WHERE c.platform_id = platform_delivery_outbox.platform_id
+                  AND c.platform_queue_id = platform_delivery_outbox.platform_queue_id
+            )
+        """
+    if _has_open_transaction(db):
+        changed = db.execute(f"""
+            UPDATE platform_delivery_outbox
+            SET status = ?, updated_at = ?, last_error = ?{attempts_sql}
+            WHERE platform_id = ? AND platform_queue_id = ?
+              AND response_index = ? AND status = ?{cancel_guard}
+        """, (
+            new_status, now, last_error, platform_id, queue_id,
+            response_index, expected_status,
+        )).rowcount
+    else:
+        with platform_transaction(db):
+            changed = db.execute(f"""
+                UPDATE platform_delivery_outbox
+                SET status = ?, updated_at = ?, last_error = ?{attempts_sql}
+                WHERE platform_id = ? AND platform_queue_id = ?
+                  AND response_index = ? AND status = ?{cancel_guard}
+            """, (
+                new_status, now, last_error, platform_id, queue_id,
+                response_index, expected_status,
+            )).rowcount
     return changed == 1
 
 
@@ -524,6 +782,75 @@ def advance_platform_response(
 
 
 
+def is_platform_cancel_requested(
+    db: Any, platform_id: str, queue_id: str | int
+) -> bool:
+    platform_id = _platform_id(platform_id)
+    queue_id = _platform_queue_id(queue_id)
+    row = db.execute("""
+        SELECT 1 FROM platform_cancel_requests
+        WHERE platform_id = ? AND platform_queue_id = ?
+    """, (platform_id, queue_id)).fetchone()
+    return row is not None
+
+
+def cancel_platform_item(
+    db: Any, platform_id: str, queue_id: str | int, worker_id: str
+) -> bool:
+    """Suppress a cancelled in-flight response unless a provider send is ambiguous."""
+    platform_id = _platform_id(platform_id)
+    queue_id = _platform_queue_id(queue_id)
+    if not isinstance(worker_id, str) or not worker_id or len(worker_id) > 256:
+        raise ValueError("worker_id must contain 1..256 characters")
+    with platform_transaction(db):
+        suffix = " FOR UPDATE" if getattr(db, "is_postgres", False) else ""
+        row = db.execute("""
+            SELECT response_plan FROM platform_message_queue
+            WHERE platform_id = ? AND platform_queue_id = ?
+              AND status = 'processing' AND locked_by = ?
+        """ + suffix, (platform_id, queue_id, worker_id)).fetchone()
+        if row is None or not is_platform_cancel_requested(db, platform_id, queue_id):
+            return False
+        ambiguous = db.execute("""
+            SELECT 1 FROM platform_delivery_outbox
+            WHERE platform_id = ? AND platform_queue_id = ?
+              AND status IN ('sending', 'uncertain')
+            LIMIT 1
+        """, (platform_id, queue_id)).fetchone()
+        if ambiguous is not None:
+            return False
+        if row["response_plan"] is None:
+            db.execute("""
+                DELETE FROM platform_message_queue
+                WHERE platform_id = ? AND platform_queue_id = ?
+                  AND status = 'processing' AND locked_by = ?
+            """, (platform_id, queue_id, worker_id))
+            db.execute("""
+                DELETE FROM platform_cancel_requests
+                WHERE platform_id = ? AND platform_queue_id = ?
+            """, (platform_id, queue_id))
+            return True
+        try:
+            plan = json.loads(row["response_plan"])
+        except (TypeError, ValueError) as exc:
+            raise RuntimeError("Stored platform response plan is invalid JSON") from exc
+        if not isinstance(plan, list):
+            raise RuntimeError("Stored platform response plan is not a list")
+        db.execute("""
+            UPDATE platform_delivery_outbox
+            SET status = 'cancelled', updated_at = ?,
+                last_error = 'suppressed by private-chat /cancel request'
+            WHERE platform_id = ? AND platform_queue_id = ? AND status = 'pending'
+        """, (time.time(), platform_id, queue_id))
+        db.execute("""
+            UPDATE platform_message_queue
+            SET response_index = ?
+            WHERE platform_id = ? AND platform_queue_id = ?
+              AND status = 'processing' AND locked_by = ?
+        """, (len(plan), platform_id, queue_id, worker_id))
+        return True
+
+
 def complete_platform_item(
     db: Any, platform_id: str, queue_id: str | int, worker_id: str
 ) -> bool:
@@ -542,6 +869,10 @@ def complete_platform_item(
         (platform_id, queue_id, worker_id)).fetchone()
         if row is None or row["response_plan"] is None:
             return False
+        cancelled = db.execute("""
+            SELECT 1 FROM platform_cancel_requests
+            WHERE platform_id = ? AND platform_queue_id = ?
+        """, (platform_id, queue_id)).fetchone() is not None
         try:
             plan = json.loads(row["response_plan"])
         except (TypeError, ValueError) as exc:
@@ -552,7 +883,7 @@ def complete_platform_item(
             return False
         pending = db.execute("""
             SELECT COUNT(*) AS n FROM platform_delivery_outbox
-            WHERE platform_id = ? AND platform_queue_id = ? AND status <> 'sent'
+            WHERE platform_id = ? AND platform_queue_id = ? AND status NOT IN ('sent', 'cancelled')
         """, (platform_id, queue_id)).fetchone()["n"]
         total = db.execute("""
             SELECT COUNT(*) AS n FROM platform_delivery_outbox
@@ -563,12 +894,12 @@ def complete_platform_item(
 
         chat_id = _chat_id(row["platform_chat_id"])
         now = time.time()
-        if row["clear_history"]:
+        if not cancelled and row["clear_history"]:
             db.execute("""
                 DELETE FROM platform_conversation_history
                 WHERE platform_id = ? AND platform_chat_id = ?
             """, (platform_id, chat_id))
-        elif row["history_user"] is not None and row["history_assistant"] is not None:
+        elif not cancelled and row["history_user"] is not None and row["history_assistant"] is not None:
             db.executemany("""
                 INSERT INTO platform_conversation_history(
                     platform_id, platform_chat_id, entry_id, role, content, created_at
@@ -588,11 +919,15 @@ def complete_platform_item(
                   )
             """, (platform_id, chat_id, platform_id, chat_id, PLATFORM_MAX_HISTORY_MESSAGES))
 
-        if row["feedback_action"] == "set":
+        if not cancelled and row["feedback_action"] == "set":
             set_platform_feedback_pending(db, platform_id, chat_id, True)
-        elif row["feedback_action"] == "clear":
+        elif not cancelled and row["feedback_action"] == "clear":
             set_platform_feedback_pending(db, platform_id, chat_id, False)
 
+        db.execute("""
+            DELETE FROM platform_cancel_requests
+            WHERE platform_id = ? AND platform_queue_id = ?
+        """, (platform_id, queue_id))
         db.execute("""
             DELETE FROM platform_message_queue
             WHERE platform_id = ? AND platform_queue_id = ?
@@ -673,6 +1008,10 @@ def dead_letter_platform_item(
             row["response_index"], int(row["attempts"] or 0) + 1,
             (reason or row["last_error"] or "retry limit reached")[:500], time.time(),
         ))
+        db.execute("""
+            DELETE FROM platform_cancel_requests
+            WHERE platform_id = ? AND platform_queue_id = ?
+        """, (platform_id, queue_id))
         db.execute("""
             DELETE FROM platform_message_queue
             WHERE platform_id = ? AND platform_queue_id = ?
@@ -778,6 +1117,25 @@ def persist_platform_inbox_batch(
                         platform_id, str(update_id), str(update_id), chat_id,
                         message_text, processed_at,
                     ))
+                    command = message_text.strip().split(maxsplit=1)[0].split("@", 1)[0].lower() if message_text.strip() else ""
+                    if command == "/cancel":
+                        active = db.execute("""
+                            SELECT platform_queue_id
+                            FROM platform_message_queue
+                            WHERE platform_id = ? AND platform_chat_id = ?
+                              AND status = 'processing'
+                            ORDER BY queued_at DESC, LENGTH(platform_queue_id) DESC,
+                                     platform_queue_id DESC
+                            LIMIT 1
+                        """, (platform_id, chat_id)).fetchone()
+                        if active is not None:
+                            db.execute("""
+                                INSERT INTO platform_cancel_requests(
+                                    platform_id, platform_queue_id, requested_at
+                                ) VALUES(?, ?, ?)
+                                ON CONFLICT(platform_id, platform_queue_id)
+                                DO UPDATE SET requested_at = excluded.requested_at
+                            """, (platform_id, str(active["platform_queue_id"]), processed_at))
         set_platform_cursor(db, platform_id, next_cursor, float(updated_at))
     return inserted
 
@@ -872,6 +1230,14 @@ def initialize_platform_delivery_storage(db: Any) -> None:
     db.execute("""
         CREATE INDEX IF NOT EXISTS idx_platform_queue_chat
         ON platform_message_queue(platform_id, platform_chat_id, platform_queue_id)
+    """)
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS platform_cancel_requests (
+            platform_id TEXT NOT NULL,
+            platform_queue_id TEXT NOT NULL,
+            requested_at DOUBLE PRECISION NOT NULL,
+            PRIMARY KEY(platform_id, platform_queue_id)
+        )
     """)
     db.execute("""
         CREATE TABLE IF NOT EXISTS platform_delivery_outbox (
@@ -1203,13 +1569,13 @@ def audit_platform_state_storage(db: Any, platform_id: str = "soroush") -> dict[
 
 @contextmanager
 def platform_transaction(db: Any) -> Iterator[Any]:
-    """Run a group of platform-state writes in one explicit transaction.
+    """Run platform-state writes atomically on a caller-owned connection.
 
-    The caller owns the connection. Nested transactions are rejected rather
-    than silently committing or rolling back a transaction owned elsewhere.
-    This helper is intentionally not wired into the production runtime yet.
+    Used by the request quota and platform-state mutations. Nested transactions
+    are rejected rather than silently committing or rolling back a transaction
+    owned elsewhere.
     """
-    if getattr(db, "in_transaction", False):
+    if _has_open_transaction(db):
         raise RuntimeError("platform_transaction does not support nested transactions")
     db.execute("BEGIN")
     try:

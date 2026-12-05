@@ -162,6 +162,23 @@ class ParsingTests(unittest.TestCase):
         self.assertEqual(bot.extract_message(update), ("123", "سلام"))
         self.assertEqual(bot.get_update_id(update), 12)
 
+    def test_non_private_and_unclassified_messages_are_rejected(self):
+        updates = [
+            {"message": {"chat": {"id": "g1", "type": "group"}, "text": "group"}},
+            {"message": {"chat": {"id": "s1", "type": "supergroup"}, "text": "supergroup"}},
+            {"message": {"chat": {"id": "c1", "type": "channel"}, "text": "channel"}},
+            {"message": {"chat": {"id": "u1"}, "text": "unknown"}},
+            {"message": {"chat_id": "u2", "text": "missing chat type"}},
+            {"channel_post": {"chat": {"id": "c2", "type": "channel"}, "text": "post"}},
+        ]
+        for update in updates:
+            with self.subTest(update=update):
+                self.assertIsNone(bot.extract_message(update))
+
+    def test_private_chat_type_fallback_is_supported(self):
+        update = {"message": {"chat_id": "private-2", "chat_type": "private", "text": "سلام"}}
+        self.assertEqual(bot.extract_message(update), ("private-2", "سلام"))
+
     def test_admin_environment_id_takes_precedence_over_persisted_id(self):
         with patch.object(bot, "ADMIN_CHAT_ID", "env-admin"), patch.object(
             bot, "db_get_admin_chat_id", return_value="stored-admin"
@@ -784,6 +801,7 @@ class DatabaseWorkflowTests(unittest.TestCase):
                 "platform_conversation_history",
                 "platform_feedback_pending",
                 "platform_polling_state",
+                "platform_cancel_requests",
             ):
                 db.execute(f"DELETE FROM {table}")
 
@@ -1467,6 +1485,123 @@ class PlatformAdapterRuntimeIntegrationTests(unittest.TestCase):
 
 
 class LiveInboxDualWriteTests(unittest.TestCase):
+    def test_cancel_update_marks_active_soroush_queue(self):
+        with tempfile.TemporaryDirectory(prefix="nepton-cancel-inbox-") as directory:
+            database_path = str(Path(directory) / "cancel-inbox.sqlite3")
+            with patch.object(bot, "DB_PATH", database_path), patch.object(
+                bot, "USE_POSTGRES", False
+            ):
+                bot.init_database()
+                self.assertTrue(bot.db_enqueue_updates(
+                    [(82001, "cancel-chat", "question in progress")], None
+                ))
+                claimed = bot.db_claim_next_message("cancel-worker")
+                self.assertIsNotNone(claimed)
+                self.assertTrue(bot.db_enqueue_updates(
+                    [(82002, "cancel-chat", "/cancel")], None
+                ))
+                with bot.db_connect() as db:
+                    marker = db.execute("""
+                        SELECT platform_id, platform_queue_id
+                        FROM platform_cancel_requests
+                    """).fetchone()
+                    self.assertEqual(
+                        (marker["platform_id"], marker["platform_queue_id"]),
+                        ("soroush", str(claimed["id"])),
+                    )
+
+    def test_cancel_at_soroush_send_boundary_blocks_provider_call(self):
+        with tempfile.TemporaryDirectory(prefix="nepton-cancel-send-") as directory:
+            database_path = str(Path(directory) / "cancel-send.sqlite3")
+            with patch.object(bot, "DB_PATH", database_path), patch.object(
+                bot, "USE_POSTGRES", False
+            ):
+                bot.init_database()
+                bot._runtime_lease_lost.clear()
+                self.assertTrue(bot.db_enqueue_updates(
+                    [(82111, "cancel-chat", "question in progress")], None
+                ))
+                item = bot.db_claim_next_message("cancel-send-worker")
+                original_get_delivery = bot.db_get_delivery_state
+
+                def get_delivery_then_cancel(message_id, response_index):
+                    receipt = original_get_delivery(message_id, response_index)
+                    self.assertTrue(bot.db_enqueue_updates(
+                        [(82112, "cancel-chat", "/cancel")], None
+                    ))
+                    return receipt
+
+                def planner(chat_id, message_text):
+                    return {
+                        "responses": [(chat_id, "must not be delivered")],
+                        "history_user": message_text,
+                        "history_assistant": "must not be delivered",
+                        "clear_history": False,
+                        "feedback_action": None,
+                    }
+
+                with patch.object(bot, "_platform_rate_limit_decision", return_value="allowed"), patch.object(
+                    bot, "build_response_plan", side_effect=planner
+                ), patch.object(
+                    bot, "db_get_delivery_state", side_effect=get_delivery_then_cancel
+                ), patch.object(bot, "send_one_message") as send:
+                    bot._process_claimed_item_impl(item, "cancel-send-worker")
+                send.assert_not_called()
+                with bot.db_connect() as db:
+                    receipt = db.execute("""
+                        SELECT status FROM delivery_outbox
+                        WHERE queue_id=? AND response_index=0
+                    """, (item["id"],)).fetchone()
+                    self.assertEqual(receipt["status"], "cancelled")
+                    self.assertEqual(
+                        db.execute("SELECT COUNT(*) AS n FROM message_queue WHERE chat_id='cancel-chat'").fetchone()["n"],
+                        1,
+                    )
+
+    def test_cancel_during_ai_planning_suppresses_soroush_response(self):
+        with tempfile.TemporaryDirectory(prefix="nepton-cancel-ai-") as directory:
+            database_path = str(Path(directory) / "cancel-ai.sqlite3")
+            with patch.object(bot, "DB_PATH", database_path), patch.object(
+                bot, "USE_POSTGRES", False
+            ):
+                bot.init_database()
+                bot._runtime_lease_lost.clear()
+                self.assertTrue(bot.db_enqueue_updates(
+                    [(82101, "cancel-chat", "question in progress")], None
+                ))
+                item = bot.db_claim_next_message("cancel-ai-worker")
+
+                def planner_with_cancel(chat_id, message_text):
+                    self.assertTrue(bot.db_enqueue_updates(
+                        [(82102, chat_id, "/cancel")], None
+                    ))
+                    return {
+                        "responses": [(chat_id, "this AI response must not be sent")],
+                        "history_user": message_text,
+                        "history_assistant": "this AI response must not be sent",
+                        "clear_history": False,
+                        "feedback_action": None,
+                    }
+
+                with patch.object(bot, "_platform_rate_limit_decision", return_value="allowed"), patch.object(
+                    bot, "build_response_plan", side_effect=planner_with_cancel
+                ), patch.object(bot, "send_one_message") as send:
+                    bot._process_claimed_item_impl(item, "cancel-ai-worker")
+                send.assert_not_called()
+                with bot.db_connect() as db:
+                    self.assertEqual(
+                        db.execute("SELECT COUNT(*) AS n FROM message_queue WHERE id=?",
+                                   (item["id"],)).fetchone()["n"], 0
+                    )
+                    self.assertEqual(
+                        db.execute("SELECT COUNT(*) AS n FROM message_queue WHERE chat_id='cancel-chat'").fetchone()["n"],
+                        1,
+                    )
+                    self.assertEqual(
+                        db.execute("SELECT COUNT(*) AS n FROM platform_cancel_requests WHERE platform_id='soroush'").fetchone()["n"],
+                        0,
+                    )
+
     def test_db_enqueue_updates_atomically_mirrors_legacy_inbox(self):
         with tempfile.TemporaryDirectory(prefix="nepton-dual-write-") as directory:
             database_path = str(Path(directory) / "dual-write.sqlite3")

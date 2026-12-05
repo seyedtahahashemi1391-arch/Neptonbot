@@ -15,8 +15,12 @@ import requests
 from requests.adapters import HTTPAdapter
 from flask import Flask, jsonify
 import sentry_sdk
-from platform_adapters import SoroushPlusAdapter
-from platform_storage import mirror_soroush_inbox_batch_in_transaction
+from platform_adapters import SoroushPlusAdapter  # retained for legacy test/integration patch points
+from platform_registry import build_default_registry
+from platform_storage import (
+    consume_platform_request_limit,
+    mirror_soroush_inbox_batch_in_transaction,
+)
 from sentry_sdk import metrics as sentry_metrics
 from sentry_sdk.integrations.logging import LoggingIntegration
 
@@ -62,6 +66,7 @@ if AI_MODE not in {"auto", "cloudflare", "rules"}:
 AI_CIRCUIT_FAILURE_THRESHOLD = _env_int("NEPTON_AI_CIRCUIT_FAILURES", 3, 1, 10)
 AI_CIRCUIT_COOLDOWN = _env_int("NEPTON_AI_CIRCUIT_COOLDOWN", 60, 15, 600)
 VERSION = "3.3.24"
+MULTI_PLATFORM_ENABLED = os.getenv("NEPTON_MULTI_PLATFORM_ENABLED", "0").strip().lower() in {"1", "true", "yes", "on"}
 ADMIN_CHAT_ID = os.getenv("NEPTON_ADMIN_CHAT_ID", "").strip()
 
 SOROUSH_API = f"https://api.splus.ir/bot{BOT_TOKEN}"
@@ -91,6 +96,80 @@ HISTORY_RETENTION_DAYS = 30
 MAX_MESSAGE_LENGTH = 3500
 MAX_PARALLEL_CHATS = _env_int("NEPTON_WORKERS", 3, 1, 8)
 MAX_QUEUED_MESSAGES = 1000
+
+PLATFORM_RATE_LIMIT_PER_MINUTE = _env_int(
+    "NEPTON_PLATFORM_RATE_LIMIT_PER_MINUTE", 10, 1, 120
+)
+PLATFORM_RATE_LIMIT_WINDOW_SECONDS = _env_int(
+    "NEPTON_PLATFORM_RATE_LIMIT_WINDOW_SECONDS", 60, 10, 3600
+)
+
+def _platform_rate_limit_decision(platform_id, chat_id, queue_id, text, feedback_pending=False):
+    """Apply the shared per-user quota to every platform before expensive work."""
+    if feedback_pending or not isinstance(text, str) or not text.strip():
+        return "allowed"
+
+    classification_text = text
+    if classification_text.startswith(REPLY_CONTEXT_PREFIX):
+        try:
+            envelope = json.loads(classification_text[len(REPLY_CONTEXT_PREFIX):])
+            if isinstance(envelope, dict) and isinstance(envelope.get("text"), str):
+                classification_text = envelope["text"]
+        except (TypeError, ValueError):
+            pass
+
+    stripped = classification_text.strip()
+    command = stripped.split(maxsplit=1)[0].split("@", 1)[0].lower() if stripped else ""
+    normalized = normalize_text(stripped)
+    exempt_commands = {"/start", "/help", "/cancel", "/feedback", "/reset", "/admin"}
+    exempt_buttons = {
+        normalize_text("💡 ارسال نظر"),
+        normalize_text("❔ راهنما"),
+        normalize_text("📊 وضعیت پلتفرم"),
+        normalize_text("❔ راهنمای مدیریت"),
+    }
+    if command in exempt_commands or normalized in exempt_buttons:
+        return "allowed"
+
+    with db_connect() as db:
+        return consume_platform_request_limit(
+            db,
+            platform_id,
+            chat_id,
+            queue_id,
+            time.time(),
+            PLATFORM_RATE_LIMIT_PER_MINUTE,
+            PLATFORM_RATE_LIMIT_WINDOW_SECONDS,
+        )
+
+
+def _platform_rate_limit_result(chat_id, decision):
+    """Return a legacy response-plan shape for a denied request."""
+    if decision == "notice":
+        return {
+            "responses": [(
+                str(chat_id),
+                (
+                    f"⏳ برای جلوگیری از فشار روی سرویس، حداکثر "
+                    f"{PLATFORM_RATE_LIMIT_PER_MINUTE} درخواست در هر "
+                    f"{PLATFORM_RATE_LIMIT_WINDOW_SECONDS} ثانیه مجاز است. "
+                    "کمی بعد دوباره تلاش کن."
+                ),
+            )],
+            "history_user": None,
+            "history_assistant": None,
+            "clear_history": False,
+            "feedback_action": None,
+        }
+    if decision == "silent":
+        return {
+            "responses": [],
+            "history_user": None,
+            "history_assistant": None,
+            "clear_history": False,
+            "feedback_action": None,
+        }
+    return None
 
 POLL_EMPTY_WAIT = _env_float("NEPTON_POLL_INTERVAL", 0.35, 0.20, 1.0)
 POLL_EMPTY_WAIT_MAX = _env_float("NEPTON_POLL_MAX_INTERVAL", 1.25, POLL_EMPTY_WAIT, 5.0)
@@ -908,6 +987,26 @@ def db_enqueue_updates(prepared_updates, next_offset):
             str(next_offset) if next_offset is not None else None,
             now,
         )
+        for _update_id, chat_id, message_text in unique_updates:
+            token = message_text.strip().split(maxsplit=1)[0].split("@", 1)[0].lower() if message_text.strip() else ""
+            if token == "/cancel":
+                active = db.execute("""
+                    SELECT platform_queue_id
+                    FROM platform_message_queue
+                    WHERE platform_id='soroush' AND platform_chat_id=?
+                      AND status='processing'
+                    ORDER BY queued_at DESC, LENGTH(platform_queue_id) DESC,
+                             platform_queue_id DESC
+                    LIMIT 1
+                """, (chat_id,)).fetchone()
+                if active is not None:
+                    db.execute("""
+                        INSERT INTO platform_cancel_requests(
+                            platform_id, platform_queue_id, requested_at
+                        ) VALUES('soroush', ?, ?)
+                        ON CONFLICT(platform_id, platform_queue_id)
+                        DO UPDATE SET requested_at=excluded.requested_at
+                    """, (str(active["platform_queue_id"]), now))
         db.commit()
 
     if unique_updates:
@@ -1057,6 +1156,11 @@ def db_prepare_response_plan(
                 feedback_action = ?,
                 lease_until = ?
             WHERE id = ? AND status = 'processing' AND locked_by = ?
+              AND NOT EXISTS (
+                  SELECT 1 FROM platform_cancel_requests c
+                  WHERE c.platform_id='soroush'
+                    AND c.platform_queue_id=CAST(message_queue.id AS TEXT)
+              )
         """, (
             serialized,
             history_user,
@@ -1103,6 +1207,11 @@ def db_prepare_response_plan(
               AND status = 'processing'
               AND locked_by = ?
               AND response_plan IS NULL
+              AND NOT EXISTS (
+                  SELECT 1 FROM platform_cancel_requests c
+                  WHERE c.platform_id='soroush'
+                    AND c.platform_queue_id=platform_message_queue.platform_queue_id
+              )
         """, (
             serialized,
             history_user,
@@ -1157,7 +1266,12 @@ def db_mark_delivery_sending(message_id, response_index):
             SET status = 'sending', attempts = attempts + 1,
                 updated_at = ?, last_error = NULL
             WHERE queue_id = ? AND response_index = ? AND status = 'pending'
-        """, (now, message_id, response_index)).rowcount
+              AND NOT EXISTS (
+                  SELECT 1 FROM platform_cancel_requests c
+                  WHERE c.platform_id='soroush'
+                    AND c.platform_queue_id=CAST(? AS TEXT)
+              )
+        """, (now, message_id, response_index, message_id)).rowcount
         if changed != 1:
             db.commit()
             return False
@@ -1167,6 +1281,11 @@ def db_mark_delivery_sending(message_id, response_index):
                 updated_at = ?, last_error = NULL
             WHERE platform_id='soroush' AND platform_queue_id = ?
               AND response_index = ? AND status = 'pending'
+              AND NOT EXISTS (
+                  SELECT 1 FROM platform_cancel_requests c
+                  WHERE c.platform_id='soroush'
+                    AND c.platform_queue_id=platform_delivery_outbox.platform_queue_id
+              )
         """, (now, str(message_id), response_index)).rowcount
         if shadow_changed != 1:
             db.rollback()
@@ -1307,6 +1426,81 @@ def db_advance_response(message_id, worker_id, expected_index):
     return True
 
 
+def db_cancel_message(message_id, worker_id):
+    """Suppress a Soroush response on both legacy and platform shadow queues."""
+    with db_connect() as db:
+        db.execute("BEGIN" if USE_POSTGRES else "BEGIN IMMEDIATE")
+        suffix = " FOR UPDATE" if USE_POSTGRES else ""
+        row = db.execute("""
+            SELECT * FROM message_queue
+            WHERE id=? AND status='processing' AND locked_by=?
+        """ + suffix, (message_id, worker_id)).fetchone()
+        shadow = db.execute("""
+            SELECT * FROM platform_message_queue
+            WHERE platform_id='soroush' AND platform_queue_id=?
+              AND status='processing' AND locked_by=?
+        """ + suffix, (str(message_id), worker_id)).fetchone()
+        marker = db.execute("""
+            SELECT 1 FROM platform_cancel_requests
+            WHERE platform_id='soroush' AND platform_queue_id=?
+        """, (str(message_id),)).fetchone()
+        if row is None or shadow is None or marker is None:
+            db.commit()
+            return False
+        ambiguous = db.execute("""
+            SELECT 1 FROM delivery_outbox
+            WHERE queue_id=? AND status IN ('sending', 'uncertain')
+            LIMIT 1
+        """, (message_id,)).fetchone()
+        if ambiguous is not None:
+            db.commit()
+            return False
+        if row["response_plan"] is None:
+            db.execute("DELETE FROM message_queue WHERE id=?", (message_id,))
+            db.execute("""
+                DELETE FROM platform_message_queue
+                WHERE platform_id='soroush' AND platform_queue_id=?
+            """, (str(message_id),))
+            db.execute("""
+                DELETE FROM platform_cancel_requests
+                WHERE platform_id='soroush' AND platform_queue_id=?
+            """, (str(message_id),))
+            db.commit()
+            return True
+        try:
+            plan = json.loads(row["response_plan"])
+            shadow_plan = json.loads(shadow["response_plan"] or "[]")
+        except (TypeError, ValueError) as exc:
+            db.rollback()
+            raise RuntimeError("Stored response plan is invalid JSON") from exc
+        if not isinstance(plan, list) or shadow_plan != plan:
+            db.rollback()
+            raise RuntimeError("Legacy/platform response plan mismatch during cancellation")
+        db.execute("""
+            UPDATE delivery_outbox
+            SET status='cancelled', updated_at=?,
+                last_error='suppressed by private-chat /cancel request'
+            WHERE queue_id=? AND status='pending'
+        """, (time.time(), message_id))
+        db.execute("""
+            UPDATE platform_delivery_outbox
+            SET status='cancelled', updated_at=?,
+                last_error='suppressed by private-chat /cancel request'
+            WHERE platform_id='soroush' AND platform_queue_id=? AND status='pending'
+        """, (time.time(), str(message_id)))
+        db.execute("""
+            UPDATE message_queue SET response_index=?
+            WHERE id=? AND status='processing' AND locked_by=?
+        """, (len(plan), message_id, worker_id))
+        db.execute("""
+            UPDATE platform_message_queue SET response_index=?
+            WHERE platform_id='soroush' AND platform_queue_id=?
+              AND status='processing' AND locked_by=?
+        """, (len(plan), str(message_id), worker_id))
+        db.commit()
+        return True
+
+
 def db_finish_message(message_id, worker_id):
     with db_connect() as db:
         db.execute("BEGIN" if USE_POSTGRES else "BEGIN IMMEDIATE")
@@ -1317,6 +1511,10 @@ def db_finish_message(message_id, worker_id):
         if row is None:
             db.rollback()
             return False
+        cancelled = db.execute("""
+            SELECT 1 FROM platform_cancel_requests
+            WHERE platform_id='soroush' AND platform_queue_id=?
+        """, (str(message_id),)).fetchone() is not None
         shadow = db.execute("""
             SELECT * FROM platform_message_queue
             WHERE platform_id='soroush' AND platform_queue_id=?
@@ -1342,12 +1540,12 @@ def db_finish_message(message_id, worker_id):
 
         legacy_receipts = db.execute("""
             SELECT COUNT(*) AS total,
-                   SUM(CASE WHEN status='sent' THEN 1 ELSE 0 END) AS sent
+                   SUM(CASE WHEN status IN ('sent', 'cancelled') THEN 1 ELSE 0 END) AS sent
             FROM delivery_outbox WHERE queue_id=?
         """, (message_id,)).fetchone()
         shadow_receipts = db.execute("""
             SELECT COUNT(*) AS total,
-                   SUM(CASE WHEN status='sent' THEN 1 ELSE 0 END) AS sent
+                   SUM(CASE WHEN status IN ('sent', 'cancelled') THEN 1 ELSE 0 END) AS sent
             FROM platform_delivery_outbox
             WHERE platform_id='soroush' AND platform_queue_id=?
         """, (str(message_id),)).fetchone()
@@ -1361,9 +1559,9 @@ def db_finish_message(message_id, worker_id):
             return False
 
         chat_id = row["chat_id"]
-        if row["clear_history"]:
+        if not cancelled and row["clear_history"]:
             db.execute("DELETE FROM conversation_history WHERE chat_id = ?", (chat_id,))
-        elif row["history_user"] is not None and row["history_assistant"] is not None:
+        elif not cancelled and row["history_user"] is not None and row["history_assistant"] is not None:
             now = time.time()
             db.executemany("""
                 INSERT INTO conversation_history(chat_id, role, content, created_at)
@@ -1380,7 +1578,7 @@ def db_finish_message(message_id, worker_id):
                 )
             """, (chat_id, chat_id, MAX_HISTORY_MESSAGES))
 
-        if row["feedback_action"] == "set":
+        if not cancelled and row["feedback_action"] == "set":
             db.execute(
                 "INSERT INTO feedback_pending(chat_id) VALUES(?) ON CONFLICT(chat_id) DO NOTHING",
                 (chat_id,),
@@ -1390,7 +1588,7 @@ def db_finish_message(message_id, worker_id):
                 VALUES('soroush', ?)
                 ON CONFLICT(platform_id, platform_chat_id) DO NOTHING
             """, (chat_id,))
-        elif row["feedback_action"] == "clear":
+        elif not cancelled and row["feedback_action"] == "clear":
             db.execute("DELETE FROM feedback_pending WHERE chat_id = ?", (chat_id,))
             db.execute("""
                 DELETE FROM platform_feedback_pending
@@ -1411,6 +1609,10 @@ def db_finish_message(message_id, worker_id):
             FROM conversation_history WHERE chat_id=?
         """, (chat_id,))
 
+        db.execute("""
+            DELETE FROM platform_cancel_requests
+            WHERE platform_id='soroush' AND platform_queue_id=?
+        """, (str(message_id),))
         db.execute("DELETE FROM message_queue WHERE id = ?", (message_id,))
         shadow_deleted = db.execute("""
             DELETE FROM platform_message_queue
@@ -1506,6 +1708,10 @@ def db_dead_letter(message_id, worker_id, reason):
             row["chat_id"], row["message_text"], row["response_plan"],
             row["response_index"], attempts, last_error, failed_at,
         ))
+        db.execute("""
+            DELETE FROM platform_cancel_requests
+            WHERE platform_id='soroush' AND platform_queue_id=?
+        """, (str(message_id),))
         db.execute("DELETE FROM message_queue WHERE id = ?", (message_id,))
         shadow_deleted = db.execute("""
             DELETE FROM platform_message_queue
@@ -1790,6 +1996,131 @@ _poll_health_lock = threading.Lock()
 _last_poll_success_at = None
 _last_poll_error_at = None
 _last_poll_error_type = None
+_platform_runtime_manager = None
+
+
+def _start_platform_runtime():
+    global _platform_runtime_manager
+    if not MULTI_PLATFORM_ENABLED:
+        logger.info("Multi-platform runtime disabled; Soroush remains the only active provider")
+        return False
+
+    from platform_registry import build_default_registry
+    from platform_runtime import PlatformRuntimeManager, resolve_active_platforms
+    from platform_transports import create_registered_bot_api_adapter
+    from runtime_storage import PlatformInboxStorage, PlatformRuntimeContext
+
+    try:
+        # Prefer the plural selector; retain the singular name for staged rollouts.
+        active_value = os.getenv("NEPTON_ACTIVE_PLATFORMS") or os.getenv("NEPTON_ACTIVE_PLATFORM")
+        active_platforms = resolve_active_platforms(active_value)
+    except ValueError as exc:
+        logger.error("Multi-platform activation refused: %s", str(exc))
+        return False
+    if not active_platforms:
+        logger.warning(
+            "Multi-platform flag is enabled but no external provider is selected; "
+            "Soroush remains on its legacy runtime"
+        )
+        return False
+
+    registry = build_default_registry()
+    configured = {}
+    commands = [
+        {"command": "start", "description": "شروع"},
+        {"command": "id", "description": "نمایش شناسه گفت‌وگوی خصوصی خودت"},
+        {"command": "help", "description": "راهنمای ربات"},
+        {"command": "feedback", "description": "ارسال نظر"},
+        {"command": "cancel", "description": "لغو"},
+        {"command": "admin", "description": "پنل مدیریت"},
+        {"command": "reset", "description": "پاک کردن حافظه"},
+        {"command": "market", "description": "قیمت بازار"},
+        {"command": "weather", "description": "هواشناسی شهر"},
+        {"command": "search", "description": "جست‌وجوی وب"},
+    ]
+    for platform_id, token_name, admin_name in (
+        ("telegram", "TELEGRAM_BOT_TOKEN", "TELEGRAM_ADMIN_CHAT_ID"),
+        ("rubika", "RUBIKA_BOT_TOKEN", "RUBIKA_ADMIN_CHAT_ID"),
+    ):
+        if platform_id not in active_platforms:
+            continue
+        if not os.getenv(token_name, "").strip():
+            logger.error("Selected platform has no configured provider token platform=%s", platform_id)
+            continue
+        try:
+            configured_admin = os.getenv(admin_name, "").strip()
+            if not configured_admin and platform_id != "rubika":
+                logger.error(
+                    "Selected platform has no configured owner/admin private chat id platform=%s",
+                    platform_id,
+                )
+                continue
+            if not configured_admin:
+                logger.warning(
+                    "Rubika is starting in owner-ID bootstrap mode; admin-only features remain disabled"
+                )
+            if platform_id == "rubika" and configured_admin and not configured_admin.startswith("b0"):
+                raise ValueError("RUBIKA_ADMIN_CHAT_ID must be a private b0 chat identifier")
+            if platform_id == "rubika":
+                from platform_transports import create_registered_rubika_adapter
+                adapter = create_registered_rubika_adapter(registry)
+            else:
+                adapter = create_registered_bot_api_adapter(registry, platform_id)
+            try:
+                if not adapter.register_commands(commands):
+                    logger.warning("Provider command registration was not confirmed platform=%s", platform_id)
+            except Exception as exc:
+                logger.warning(
+                    "Provider command registration failed platform=%s error_type=%s",
+                    platform_id, type(exc).__name__,
+                )
+            configured[platform_id] = {
+                "adapter": adapter,
+                "plan_builder": make_platform_plan_builder(platform_id),
+            }
+            context = PlatformRuntimeContext(platform_id)
+            if configured_admin:
+                with db_connect() as db:
+                    PlatformInboxStorage(db).set_admin_chat_id(context, configured_admin)
+        
+        except Exception as exc:
+            logger.error(
+                "Multi-platform adapter configuration skipped platform=%s error_type=%s",
+                platform_id, type(exc).__name__,
+            )
+
+    if not configured:
+        logger.warning(
+            "Multi-platform runtime could not configure the selected provider"
+        )
+        return False
+
+    manager = PlatformRuntimeManager(
+        platforms=configured,
+        db_factory=db_connect,
+        worker_count=1,
+    )
+    # Publish before starting threads so startup rollback can always stop a
+    # partially initialized manager if thread creation fails.
+    _platform_runtime_manager = manager
+    manager.start()
+    logger.info(
+        "Multi-platform runtime started platforms=%s",
+        ",".join(sorted(configured)),
+    )
+    return True
+
+
+def _stop_platform_runtime():
+    global _platform_runtime_manager
+    manager = _platform_runtime_manager
+    _platform_runtime_manager = None
+    if manager is not None:
+        snapshot = manager.stop(timeout=8.0)
+        logger.info(
+            "Multi-platform runtime stopped alive_threads=%s",
+            snapshot.get("threads_alive"),
+        )
 
 
 def _record_poll_success():
@@ -2701,7 +3032,7 @@ def _offline_fallback_answer(user_text):
     )
 
 
-def call_ai(chat_id, user_text, reply_context=None):
+def call_ai(chat_id, user_text, reply_context=None, history_override=None):
     if _is_chamran_40_line_essay_request(user_text):
         logger.info("Using reviewed deterministic 40-line essay for Shahid Chamran request")
         return _chamran_40_line_essay()
@@ -2739,7 +3070,11 @@ def call_ai(chat_id, user_text, reply_context=None):
     messages = [{"role": "system", "content": SYSTEM_PROMPT}]
 
     stage_started = time.perf_counter()
-    history = get_history(chat_id)
+    history = (
+        list(history_override)
+        if history_override is not None
+        else get_history(chat_id)
+    )
     logger.info("TIMING ai_history_ms=%.0f", (time.perf_counter() - stage_started) * 1000)
     messages.extend(history)
     if reply_context:
@@ -2970,15 +3305,17 @@ def api_result_is_success(result):
 
 _soroush_adapter = None
 _soroush_adapter_lock = threading.Lock()
+_platform_adapter_registry = build_default_registry()
 
 
 def get_soroush_adapter():
-    """Return the shared Soroush adapter without changing transport semantics."""
+    """Return the shared Soroush adapter through the central registry."""
     global _soroush_adapter
     if _soroush_adapter is None:
         with _soroush_adapter_lock:
             if _soroush_adapter is None:
-                _soroush_adapter = SoroushPlusAdapter(
+                _soroush_adapter = _platform_adapter_registry.create(
+                    "soroush",
                     request=soroush_request,
                     is_success=api_result_is_success,
                 )
@@ -3115,14 +3452,25 @@ def _reply_context_text(message):
 def extract_message(update):
     if not isinstance(update, dict):
         return None
+    # Nepton is private-chat-only. Require an explicit private chat type;
+    # reject group/channel and unclassified envelopes (fail closed).
+    if update.get("channel_post") is not None:
+        return None
     message = (
         update.get("message")
         or update.get("edited_message")
         or update.get("new_message")
-        or update.get("channel_post")
         or update
     )
     if not isinstance(message, dict):
+        return None
+    chat_meta = message.get("chat")
+    chat_type = (
+        chat_meta.get("type")
+        if isinstance(chat_meta, dict)
+        else message.get("chat_type")
+    )
+    if not isinstance(chat_type, str) or chat_type.strip().lower() != "private":
         return None
 
     message_text = message.get("text")
@@ -3242,7 +3590,11 @@ def process_feedback_message(chat_id, text):
                 "feedback_action": "clear",
             }
         return {
-            "responses": [(chat_id, "در حال حاضر در مرحلهٔ ارسال نظر نیستی.")],
+            "responses": [(
+                chat_id,
+                "درخواست لغو بررسی شد. اگر پاسخ هنوز در حال تولید بود، ارسال آن متوقف می‌شود؛ "
+                "پیامی که قبلاً به سرویس پیام‌رسان تحویل شده باشد قابل بازگردانی نیست.",
+            )],
             "feedback_action": None,
         }
     if command == FEEDBACK_COMMAND or normalized in {
@@ -3585,6 +3937,153 @@ def build_response_plan(chat_id, text):
     }
 
 
+def make_platform_plan_builder(platform_id):
+    """Build a platform-scoped planner using the existing Nepton AI services.
+
+    The caller owns the worker lifecycle. Each invocation reads only the
+    selected platform's admin and feedback state; conversation history is
+    supplied by PlatformWorker and never fetched from legacy Soroush tables.
+    """
+    from platform_core import NeptonPlatformCore
+    from runtime_storage import PlatformInboxStorage, PlatformRuntimeContext
+
+    context = PlatformRuntimeContext(platform_id)
+
+    def platform_command_handler(text, chat_id):
+        stripped = text.strip()
+        command = stripped.split(maxsplit=1)[0].split("@", 1)[0].lower()
+        normalized = normalize_text(stripped)
+        if command == "/market" or normalized == normalize_text("💰 قیمت بازار"):
+            try:
+                return get_live_market_prices()
+            except (TransientAPIError, UserVisibleError):
+                return "منبع قیمت بازار فعلاً در دسترس نیست؛ قیمت قدیمی یا حدسی نمایش داده نمی‌شود."
+            except Exception:
+                logger.warning("Platform market command failed platform=%s", platform_id, exc_info=True)
+                return "منبع قیمت بازار فعلاً در دسترس نیست؛ عددی حدس نمی‌زنم."
+        if command == "/search":
+            query = stripped.partition(" ")[2].strip()
+            if not query:
+                return "عبارت جست‌وجو را بعد از دستور بنویس؛ مثال: /search آخرین اخبار فناوری"
+            try:
+                return get_live_web_results(query)
+            except (TransientAPIError, UserVisibleError):
+                return "جست‌وجوی وب فعلاً در دسترس نیست."
+        if command == "/weather" or stripped == "🌦 هواشناسی":
+            query = stripped.partition(" ")[2].strip() if command == "/weather" else ""
+            if not query:
+                return "برای دریافت هواشناسی، نام شهر را بعد از دستور بنویس؛ مثال: /weather تهران"
+            try:
+                return get_live_weather("هواشناسی " + query)
+            except (TransientAPIError, UserVisibleError):
+                return "سرویس هواشناسی فعلاً در دسترس نیست؛ پیش‌بینی حدسی ارائه نمی‌شود."
+        if stripped in {"📊 وضعیت پلتفرم", "❔ راهنمای مدیریت"}:
+            with db_connect() as db:
+                storage = PlatformInboxStorage(db)
+                configured_admin = storage.get_admin_chat_id(context)
+                if configured_admin is None or str(chat_id) != str(configured_admin):
+                    return "این کنترل فقط برای مدیر همین پلتفرم فعال است."
+                if stripped == "❔ راهنمای مدیریت":
+                    return (
+                        "راهنمای مدیریت: این پنل فقط آمار صف، پیام‌های نیازمند بررسی "
+                        "و وضعیت ارسال را نشان می‌دهد؛ محتوای پیام کاربران قابل مشاهده نیست."
+                    )
+                pending = db.execute(
+                    "SELECT COUNT(*) AS n FROM platform_message_queue WHERE platform_id=? AND status='pending'",
+                    (platform_id,),
+                ).fetchone()["n"]
+                processing = db.execute(
+                    "SELECT COUNT(*) AS n FROM platform_message_queue WHERE platform_id=? AND status='processing'",
+                    (platform_id,),
+                ).fetchone()["n"]
+                dead = db.execute(
+                    "SELECT COUNT(*) AS n FROM platform_dead_letters WHERE platform_id=? AND status='open'",
+                    (platform_id,),
+                ).fetchone()["n"]
+                uncertain = db.execute(
+                    "SELECT COUNT(*) AS n FROM platform_delivery_outbox WHERE platform_id=? AND status='uncertain'",
+                    (platform_id,),
+                ).fetchone()["n"]
+            manager = _platform_runtime_manager
+            runtime = manager.snapshot() if manager is not None else {
+                "started": False, "threads_alive": 0, "errors": {},
+            }
+            platform_errors = {
+                key: value for key, value in runtime.get("errors", {}).items()
+                if key.startswith(platform_id + ":")
+            }
+            error_summary = (
+                ", ".join(f"{key.rsplit(':', 1)[-1]}={value}" for key, value in sorted(platform_errors.items()))
+                if platform_errors else "ندارد"
+            )
+            return (
+                f"📊 وضعیت {platform_id}\\n"
+                f"Runtime: {'فعال' if runtime.get('started') else 'غیرفعال'} | Thread: {runtime.get('threads_alive', 0)}\\n"
+                f"در انتظار: {pending} | در حال پردازش: {processing}\\n"
+                f"پیام‌های نیازمند بررسی: {dead} | ارسال نامشخص: {uncertain}\\n"
+                f"خطاهای فعال: {error_summary}"
+            )
+        return None
+
+    def platform_ai_responder(text, history, reply_context):
+        try:
+            return call_ai(
+                "platform:" + platform_id,
+                text,
+                reply_context=reply_context,
+                history_override=history,
+            )
+        except UserVisibleError as exc:
+            return str(exc)
+
+    core = NeptonPlatformCore(
+        ai_responder=platform_ai_responder,
+        is_creator_question=is_creator_question,
+        creator_answer=CREATOR_ANSWER,
+        fixed_answer=get_fixed_conversation_answer,
+        command_handler=platform_command_handler,
+        start_message=START_MESSAGE,
+        help_message=HELP_MESSAGE,
+        max_message_length=MAX_MESSAGE_LENGTH,
+        reply_context_prefix=REPLY_CONTEXT_PREFIX,
+    )
+
+    def build(item, history):
+        chat_id = str(item["platform_chat_id"])
+        raw_text = item.get("message_text", "")
+        with db_connect() as db:
+            storage = PlatformInboxStorage(db)
+            admin_chat_id = storage.get_admin_chat_id(context)
+            feedback_pending = storage.is_feedback_pending(context, chat_id)
+
+        rate_decision = _platform_rate_limit_decision(
+            platform_id, chat_id, str(item["platform_queue_id"]),
+            raw_text, feedback_pending,
+        )
+
+        limited_result = _platform_rate_limit_result(chat_id, rate_decision)
+        if limited_result is not None:
+            return {
+                "response_plan": [
+                    {"chat_id": recipient, "text": response}
+                    for recipient, response in limited_result["responses"]
+                ],
+                "history_user": limited_result["history_user"],
+                "history_assistant": limited_result["history_assistant"],
+                "clear_history": limited_result["clear_history"],
+                "feedback_action": limited_result["feedback_action"],
+            }
+
+        return core.build(
+            item,
+            history,
+            admin_chat_id=admin_chat_id,
+            feedback_pending=feedback_pending,
+        )
+
+    return build
+
+
 def flatten_response_plan(responses, reply_markup=None):
     """Convert responses into durable, individually acknowledged chunks."""
     plan = []
@@ -3608,12 +4107,31 @@ def _process_claimed_item_impl(item, worker_id):
         return
 
     message_id = item["id"]
+    if db_cancel_message(message_id, worker_id):
+        db_finish_message(message_id, worker_id)
+        return
     queue_age_ms = max(0.0, (time.time() - float(item.get("queued_at") or time.time())) * 1000)
     logger.info("TIMING queue_wait_ms=%.0f", queue_age_ms)
 
     response_plan_raw = item.get("response_plan")
     if not response_plan_raw:
-        result = build_response_plan(item["chat_id"], item["message_text"])
+        feedback_pending = db_feedback_is_pending(item["chat_id"])
+        rate_decision = _platform_rate_limit_decision(
+            "soroush", item["chat_id"], message_id,
+            item["message_text"], feedback_pending,
+        )
+        result = _platform_rate_limit_result(item["chat_id"], rate_decision)
+        if result is None:
+            try:
+                result = build_response_plan(item["chat_id"], item["message_text"])
+            except Exception:
+                if db_cancel_message(message_id, worker_id):
+                    db_finish_message(message_id, worker_id)
+                    return
+                raise
+        if db_cancel_message(message_id, worker_id):
+            db_finish_message(message_id, worker_id)
+            return
         plan = flatten_response_plan(
             result["responses"], reply_markup=result.get("reply_markup")
         )
@@ -3625,6 +4143,9 @@ def _process_claimed_item_impl(item, worker_id):
             feedback_action=result.get("feedback_action"),
         )
         if not saved:
+            if db_cancel_message(message_id, worker_id):
+                db_finish_message(message_id, worker_id)
+                return
             raise RuntimeError("Could not persist response plan or worker lease was lost")
         response_index = 0
     else:
@@ -3638,6 +4159,9 @@ def _process_claimed_item_impl(item, worker_id):
         raise RuntimeError("Stored response plan or response cursor is invalid")
 
     while response_index < len(plan):
+        if db_cancel_message(message_id, worker_id):
+            db_finish_message(message_id, worker_id)
+            return
         # The lease can be lost while an external send is in flight. Record
         # that send's outcome, then stop before starting the next response.
         if _runtime_lease_lost.is_set():
@@ -3674,6 +4198,9 @@ def _process_claimed_item_impl(item, worker_id):
             )
         if delivery["status"] != "sent":
             if not db_mark_delivery_sending(message_id, response_index):
+                if db_cancel_message(message_id, worker_id):
+                    db_finish_message(message_id, worker_id)
+                    return
                 raise RuntimeError("Could not claim durable outbox delivery")
             try:
                 send_one_message(
@@ -4015,6 +4542,7 @@ def start_runtime_services():
             db_recover_interrupted_jobs()
             load_persistent_runtime_state()
             register_bot_commands()
+            _start_platform_runtime()
 
             _polling_stop.clear()
             _queue_wakeup.clear()
@@ -4049,6 +4577,7 @@ def start_runtime_services():
 def shutdown_runtime():
     global _runtime_active
     _polling_stop.set()
+    _stop_platform_runtime()
     _queue_wakeup.set()
     current = threading.current_thread()
     with _service_lock:

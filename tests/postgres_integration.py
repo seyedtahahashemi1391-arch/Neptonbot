@@ -9,6 +9,7 @@ import os
 import time
 import unittest
 import uuid
+from unittest.mock import patch
 
 os.environ.setdefault("BOT_TOKEN", "ci-test-token")
 os.environ.setdefault("CLOUDFLARE_ACCOUNT_ID", "ci-test-account")
@@ -47,7 +48,10 @@ class PostgreSQLIntegrationTests(unittest.TestCase):
                 "platform_dead_letters",
                 "platform_conversation_history",
                 "platform_feedback_pending",
+                "platform_request_limits",
                 "platform_polling_state",
+                "platform_cancel_requests",
+                "platform_runtime_leases",
                 "bot_state",
             ):
                 db.execute(f"DELETE FROM {table}")
@@ -104,6 +108,55 @@ class PostgreSQLIntegrationTests(unittest.TestCase):
         self.assertEqual([entry["role"] for entry in history], ["user", "assistant"])
         self.assertEqual(bot.db_get_offset(), update_id + 1)
 
+
+    def test_soroush_cancel_suppresses_ai_response_on_postgres(self):
+        chat_id = self._chat_id("cancel")
+        update_id = self._update_id()
+        self.assertTrue(bot.db_enqueue_updates(
+            [(update_id, chat_id, "question while AI is running")], None
+        ))
+        item = bot.db_claim_next_message("postgres-cancel-worker")
+        self.assertIsNotNone(item)
+        bot._runtime_lease_lost.clear()
+
+        def planner_with_cancel(owner_chat_id, message_text):
+            self.assertTrue(bot.db_enqueue_updates(
+                [(self._update_id(), owner_chat_id, "/cancel")], None
+            ))
+            return {
+                "responses": [(owner_chat_id, "this answer must be suppressed")],
+                "history_user": message_text,
+                "history_assistant": "this answer must be suppressed",
+                "clear_history": False,
+                "feedback_action": None,
+            }
+
+        with patch.object(bot, "_platform_rate_limit_decision", return_value="allowed"), patch.object(
+            bot, "build_response_plan", side_effect=planner_with_cancel
+        ), patch.object(bot, "send_one_message") as send:
+            bot._process_claimed_item_impl(item, "postgres-cancel-worker")
+
+        send.assert_not_called()
+        with bot.db_connect() as db:
+            self.assertEqual(
+                db.execute(
+                    "SELECT COUNT(*) AS n FROM message_queue WHERE id=?",
+                    (item["id"],),
+                ).fetchone()["n"],
+                0,
+            )
+            self.assertEqual(
+                db.execute("""
+                    SELECT COUNT(*) AS n FROM platform_cancel_requests
+                    WHERE platform_id='soroush'
+                """).fetchone()["n"],
+                0,
+            )
+            cancel_item = db.execute("""
+                SELECT message_text, status FROM message_queue
+                WHERE chat_id=? ORDER BY id DESC LIMIT 1
+            """, (chat_id,)).fetchone()
+            self.assertEqual((cancel_item["message_text"], cancel_item["status"]), ("/cancel", "pending"))
 
     def test_postgres_workers_claim_distinct_messages_concurrently(self):
         from concurrent.futures import ThreadPoolExecutor
@@ -387,6 +440,134 @@ class PostgreSQLIntegrationTests(unittest.TestCase):
             db.execute("DELETE FROM platform_polling_state WHERE platform_id = ?", (platform_id,))
 
 
+
+    def test_platform_request_limit_is_scoped_idempotent_and_resets_on_postgres(self):
+        chat_id = self._chat_id("request-limit")
+        with bot.db_connect() as db:
+            self.assertEqual(
+                bot.consume_platform_request_limit(
+                    db, "telegram", chat_id, "q1", 100.0, 2, 60
+                ),
+                "allowed",
+            )
+        with bot.db_connect() as db:
+            self.assertEqual(
+                bot.consume_platform_request_limit(
+                    db, "telegram", chat_id, "q2", 101.0, 2, 60
+                ),
+                "allowed",
+            )
+        with bot.db_connect() as db:
+            self.assertEqual(
+                bot.consume_platform_request_limit(
+                    db, "telegram", chat_id, "q3", 102.0, 2, 60
+                ),
+                "notice",
+            )
+        with bot.db_connect() as db:
+            self.assertEqual(
+                bot.consume_platform_request_limit(
+                    db, "telegram", chat_id, "q3", 103.0, 2, 60
+                ),
+                "notice",
+            )
+        with bot.db_connect() as db:
+            self.assertEqual(
+                bot.consume_platform_request_limit(
+                    db, "telegram", chat_id, "q4", 104.0, 2, 60
+                ),
+                "silent",
+            )
+        with bot.db_connect() as db:
+            self.assertEqual(
+                bot.consume_platform_request_limit(
+                    db, "rubika", chat_id, "q1", 105.0, 2, 60
+                ),
+                "allowed",
+            )
+        with bot.db_connect() as db:
+            self.assertEqual(
+                bot.consume_platform_request_limit(
+                    db, "telegram", chat_id, "q5", 160.0, 2, 60
+                ),
+                "allowed",
+            )
+
+    def test_platform_admin_identity_isolated_on_postgres(self):
+        from runtime_storage import PlatformInboxStorage, PlatformRuntimeContext
+
+        platform_id = f"pgadmin{self.suffix[:8]}"
+        context = PlatformRuntimeContext(platform_id)
+        admin_chat = self._chat_id("platform-admin")
+        with bot.db_connect() as db:
+            storage = PlatformInboxStorage(db)
+            self.assertTrue(storage.set_admin_chat_id(context, admin_chat))
+            self.assertEqual(storage.get_admin_chat_id(context), admin_chat)
+            self.assertIsNone(
+                storage.get_admin_chat_id(PlatformRuntimeContext("soroush"))
+                if platform_id != "soroush" else None
+            )
+            self.assertTrue(storage.set_admin_chat_id(context, None))
+            self.assertIsNone(storage.get_admin_chat_id(context))
+
+    def test_platform_worker_outbox_lifecycle_on_postgres(self):
+        from platform_worker import PlatformWorker
+        from runtime_storage import PlatformInboxStorage, PlatformRuntimeContext
+
+        platform_id = f"pgworker{self.suffix[:8]}"
+        chat_id = self._chat_id("platform-worker")
+        queue_id = f"worker-{self.suffix}"
+        context = PlatformRuntimeContext(platform_id)
+
+        class DeliveryAdapter:
+            def __init__(self):
+                self.platform_id = platform_id
+                self.sent = []
+
+            def send_message(self, target_chat, text, reply_markup=None):
+                self.sent.append((target_chat, text, reply_markup))
+                return True
+
+        adapter = DeliveryAdapter()
+        with bot.db_connect() as db:
+            db.execute("""
+                INSERT INTO platform_message_queue(
+                    platform_id, platform_queue_id, update_id, platform_chat_id,
+                    message_text, queued_at, status, retry_at
+                ) VALUES(?, ?, ?, ?, ?, ?, 'pending', 0)
+            """, (platform_id, queue_id, queue_id, chat_id, "question", time.time()))
+            db.commit()
+            worker = PlatformWorker(
+                context=context,
+                adapter=adapter,
+                storage=PlatformInboxStorage(db),
+                worker_id=f"worker-{self.suffix}",
+                plan_builder=lambda item, history: {
+                    "response_plan": [{"chat_id": item["platform_chat_id"], "text": "answer"}],
+                    "history_user": item["message_text"],
+                    "history_assistant": "answer",
+                },
+            )
+            self.assertEqual(worker.process_once(), "sent")
+            self.assertEqual(adapter.sent, [(chat_id, "answer", None)])
+            self.assertEqual(db.execute("""
+                SELECT COUNT(*) AS n FROM platform_message_queue
+                WHERE platform_id = ? AND platform_queue_id = ?
+            """, (platform_id, queue_id)).fetchone()["n"], 0)
+            self.assertEqual(db.execute("""
+                SELECT status FROM platform_delivery_outbox
+                WHERE platform_id = ? AND platform_queue_id = ? AND response_index = 0
+            """, (platform_id, queue_id)).fetchone()["status"], "sent")
+            history = db.execute("""
+                SELECT role, content FROM platform_conversation_history
+                WHERE platform_id = ? AND platform_chat_id = ?
+                ORDER BY created_at, entry_id
+            """, (platform_id, chat_id)).fetchall()
+            self.assertEqual([(row["role"], row["content"]) for row in history],
+                             [("user", "question"), ("assistant", "answer")])
+            db.execute("DELETE FROM platform_delivery_outbox WHERE platform_id = ?", (platform_id,))
+            db.execute("DELETE FROM platform_conversation_history WHERE platform_id = ?", (platform_id,))
+            db.commit()
 
     def test_platform_inbox_batch_enqueues_messages_on_postgres(self):
         from platform_storage import get_platform_cursor, initialize_platform_delivery_storage, persist_platform_inbox_batch
@@ -791,6 +972,43 @@ class PostgreSQLIntegrationTests(unittest.TestCase):
                 DELETE FROM platform_message_queue WHERE platform_id = ?
             """, (platform_id,))
 
+
+
+    def test_platform_runtime_lease_is_exclusive_and_owner_scoped_on_postgres(self):
+        from platform_storage import (
+            acquire_platform_runtime_lease,
+            renew_platform_runtime_lease,
+            release_platform_runtime_lease,
+        )
+
+        platform_id = f"runtime{self.suffix[:6]}"
+        now = time.time()
+        with bot.db_connect() as db:
+            self.assertTrue(acquire_platform_runtime_lease(
+                db, platform_id, "runtime-owner-a", now, 60.0
+            ))
+            self.assertFalse(acquire_platform_runtime_lease(
+                db, platform_id, "runtime-owner-b", now + 1, 60.0
+            ))
+            self.assertFalse(renew_platform_runtime_lease(
+                db, platform_id, "runtime-owner-b", now + 2, 60.0
+            ))
+            self.assertTrue(renew_platform_runtime_lease(
+                db, platform_id, "runtime-owner-a", now + 2, 60.0
+            ))
+            self.assertFalse(release_platform_runtime_lease(
+                db, platform_id, "runtime-owner-b", now + 3
+            ))
+            self.assertTrue(release_platform_runtime_lease(
+                db, platform_id, "runtime-owner-a", now + 3
+            ))
+            self.assertTrue(acquire_platform_runtime_lease(
+                db, platform_id, "runtime-owner-b", now + 4, 60.0
+            ))
+            db.execute(
+                "DELETE FROM platform_runtime_leases WHERE platform_id = ?",
+                (platform_id,),
+            )
 
     def test_platform_claim_renewal_adapter_on_postgres(self):
         from runtime_storage import PlatformInboxStorage, PlatformRuntimeContext

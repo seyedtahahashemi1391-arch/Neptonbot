@@ -2,7 +2,7 @@
 
 ## Latest feature-branch verification — 2026-12-05
 
-- Current PR head: `ee863e939bf86b6453e39a55e4ae83f038d1216f`; GitHub Actions run `47532049535` completed successfully on this exact head. The application-code head remains `3ce54ed78954fabbd3db0748dc1e70e8a223a079`; subsequent commits refreshed documentation only.
+- Current PR head: `f3735e708c16915f439aa729d7df0e254ef6b294`; GitHub Actions run `47532486600` completed successfully on this exact head.
 - Both required CI jobs passed: `unit-tests` (246 tests) and `postgres-integration` (30 tests).
 - Regression coverage includes cancellation suppression during AI planning and the atomic boundary before provider delivery for Soroush, Telegram, and Rubika.
 - Bale is removed from the v1 runtime, provider configuration, registry, and release documentation. Remaining Bale strings in tests are negative assertions proving unsupported providers are rejected.
@@ -131,7 +131,7 @@ private-chat smoke test is still mandatory before activation. Rubika must never 
 
 ## Current release checkpoint — 2026-12-05 (PR #66)
 
-- Latest GitHub Actions run `47532049535` on PR head `ee863e939bf86b6453e39a55e4ae83f038d1216f`: Unit Tests and PostgreSQL Integration both passed. The latest application-code change remains `3ce54ed78954fabbd3db0748dc1e70e8a223a079`; later commits updated documentation.
+- Latest GitHub Actions run `47532486600` on PR head `f3735e708c16915f439aa729d7df0e254ef6b294`: Unit Tests and PostgreSQL Integration both passed (246 unit tests and 30 PostgreSQL integration tests).
 - Unit tests: 246 passed, including Soroush, Telegram, and Rubika cancellation-suppression regressions at AI-planning and pre-send boundaries. PostgreSQL integration: 30 passed, including Soroush cancellation on PostgreSQL.
 - Reliability review fixed partial-startup cleanup in `PlatformRuntimeManager.start()`: an error starting a later thread now signals shutdown and joins already-started loops before propagating the error.
 - The implementation includes platform-scoped runtime, per-platform request quotas, owner-only diagnostics, and repaired test discovery. It remains a draft and is not production code.

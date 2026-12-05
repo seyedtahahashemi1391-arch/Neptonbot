@@ -3,7 +3,7 @@
 ## Latest feature-branch verification — 2026-12-05
 
 - Latest application-code checkpoint: `ece31e85490bfc8f7553e79d837c28ca047935d6`; GitHub Actions run `47533266591` completed successfully on this exact code checkpoint.
-- Latest PR head: `c95fdcf71c5f4a8793194a828a25862fddacafba`. The latest completed CI run `47533819690` passed both required jobs on the preceding head `e5e0568820b4e87ff9d644b1ea40156f141ddf92`; the four commits since the application-code checkpoint are documentation-only. No CI run has yet been confirmed for the current head.
+- Latest PR head: `7e765ce5d589409b2e0be33da59f5ad0d5c102b5`. The latest completed CI run `47533819690` passed both required jobs on the preceding head `e5e0568820b4e87ff9d644b1ea40156f141ddf92`; the four commits since the application-code checkpoint are documentation-only. No CI run has yet been confirmed for the current head.
 - Both required CI jobs passed: `unit-tests` and `postgres-integration`.
 - Regression coverage includes cancellation suppression during AI planning and the atomic boundary before provider delivery for Soroush, Telegram, and Rubika.
 - Bale is removed from the v1 runtime, provider configuration, registry, and release documentation. Remaining Bale strings in tests are negative assertions proving unsupported providers are rejected.

@@ -74,6 +74,38 @@ class AutoPilotPathAllowlistTests(unittest.TestCase):
             validate(patch_text)
 
 
+class AutoPilotPatchRepairTests(unittest.TestCase):
+    @patch("tools.autopilot_agent.validate")
+    @patch("tools.autopilot_agent.ask")
+    def test_retries_once_only_for_patch_context_failure(self, mocked_ask, mocked_validate):
+        mocked_ask.side_effect = [
+            {"summary": "First attempt", "patch": "diff --git a/bot.py b/bot.py"},
+            {"summary": "Repaired patch", "patch": "diff --git a/bot.py b/bot.py"},
+        ]
+        mocked_validate.side_effect = [PatchApplyError("hunk context mismatch"), None]
+
+        result = request_valid_patch("task policy", "exact source")
+
+        self.assertEqual(result["summary"], "Repaired patch")
+        self.assertEqual(mocked_ask.call_count, 2)
+        repair_prompt = mocked_ask.call_args.args[0]
+        self.assertIn("one attempt only", repair_prompt)
+        self.assertIn("hunk context mismatch", repair_prompt)
+        mocked_validate.assert_has_calls([
+            unittest.mock.call("diff --git a/bot.py b/bot.py"),
+            unittest.mock.call("diff --git a/bot.py b/bot.py"),
+        ])
+
+    @patch("tools.autopilot_agent.validate", side_effect=RuntimeError("prohibited path"))
+    @patch("tools.autopilot_agent.ask", return_value={
+        "summary": "Unsafe attempt", "patch": "diff --git a/.github/x b/.github/x"
+    })
+    def test_does_not_retry_policy_validation_failures(self, mocked_ask, _mocked_validate):
+        with self.assertRaisesRegex(RuntimeError, "prohibited path"):
+            request_valid_patch("task policy", "exact source")
+        mocked_ask.assert_called_once()
+
+
 class AutoPilotCloudflareRequestTests(unittest.TestCase):
     def setUp(self):
         self.account = patch.object(autopilot_agent, "ACCOUNT", "test-account")

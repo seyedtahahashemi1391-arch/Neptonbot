@@ -100,42 +100,59 @@ class PlatformRuntimeManager:
         self._errors: dict[str, str] = {}
 
     def start(self) -> bool:
-        with self._lock:
-            if any(thread.is_alive() for thread in self._threads):
-                return False
-            self._started = False
-            self._threads = []
-            self._pollers = {}
-            self._errors = {}
-            self._stop.clear()
-            for platform_id, config in self.platforms.items():
-                owner_id = f"platform-poller:{platform_id}:{uuid.uuid4().hex}"
-                poller = self.poller_factory(
-                    platform_id=platform_id,
-                    adapter=config["adapter"],
-                    db_factory=self.db_factory,
-                    owner_id=owner_id,
-                )
-                self._pollers[platform_id] = poller
-                thread = threading.Thread(
-                    target=self._poll_loop,
-                    args=(platform_id, poller),
-                    name=f"Nepton-{platform_id}-poller",
-                    daemon=True,
-                )
-                self._threads.append(thread)
-                thread.start()
-                for index in range(self.worker_count):
-                    worker_thread = threading.Thread(
-                        target=self._worker_loop,
-                        args=(platform_id, config, index + 1),
-                        name=f"Nepton-{platform_id}-worker-{index + 1}",
+        try:
+            with self._lock:
+                if any(thread.is_alive() for thread in self._threads):
+                    return False
+                self._started = False
+                self._threads = []
+                self._pollers = {}
+                self._errors = {}
+                self._stop.clear()
+                for platform_id, config in self.platforms.items():
+                    owner_id = f"platform-poller:{platform_id}:{uuid.uuid4().hex}"
+                    poller = self.poller_factory(
+                        platform_id=platform_id,
+                        adapter=config["adapter"],
+                        db_factory=self.db_factory,
+                        owner_id=owner_id,
+                    )
+                    self._pollers[platform_id] = poller
+                    thread = threading.Thread(
+                        target=self._poll_loop,
+                        args=(platform_id, poller),
+                        name=f"Nepton-{platform_id}-poller",
                         daemon=True,
                     )
-                    self._threads.append(worker_thread)
-                    worker_thread.start()
-            self._started = True
-            return True
+                    self._threads.append(thread)
+                    thread.start()
+                    for index in range(self.worker_count):
+                        worker_thread = threading.Thread(
+                            target=self._worker_loop,
+                            args=(platform_id, config, index + 1),
+                            name=f"Nepton-{platform_id}-worker-{index + 1}",
+                            daemon=True,
+                        )
+                        self._threads.append(worker_thread)
+                        worker_thread.start()
+                self._started = True
+                return True
+        except BaseException:
+            # A thread can fail to start after earlier platform loops are
+            # already running. Stop and join every successfully started loop
+            # before propagating the startup error; otherwise a failed startup
+            # could leave orphan pollers/workers behind.
+            self._stop.set()
+            for thread in list(self._threads):
+                if thread is threading.current_thread():
+                    continue
+                try:
+                    thread.join(timeout=2.0)
+                except Exception:
+                    logger.warning("Failed to join partially started platform thread")
+            with self._lock:
+                self._started = any(thread.is_alive() for thread in self._threads)
+            raise
 
     def _record_error(self, key: str, exc: BaseException) -> None:
         with self._lock:

@@ -13,7 +13,7 @@ Last reviewed: 2026-12-05
 
 PR #66: https://github.com/seyedtahahashemi1391-arch/Neptonbot/pull/66
 
-Latest pre-removal code baseline: `409699720124ac58892dd4f8a3790720011c018b`. Bale-removal changes are newer and require a fresh CI run on the current PR head.
+The current PR head includes the final v1 provider-scope cleanup; fresh CI verification is required for this head.
 
 Implemented in the PR:
 - Independent Telegram and Rubika runtime alongside the existing Soroush runtime.

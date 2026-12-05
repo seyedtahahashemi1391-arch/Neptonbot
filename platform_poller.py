@@ -47,7 +47,7 @@ class PlatformPoller:
     def _provider_offset(self, stored_cursor: str | None) -> str | int | None:
         if stored_cursor is None:
             return None
-        if self.context.platform_id in {"telegram", "bale"}:
+        if self.context.platform_id == "telegram":
             try:
                 offset = int(stored_cursor)
             except (TypeError, ValueError) as exc:

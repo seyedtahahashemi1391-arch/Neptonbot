@@ -130,14 +130,14 @@ private-chat smoke test is still mandatory before activation. Rubika must never 
 
 ## Current release checkpoint — 2026-12-05 (PR #66)
 
-- The latest application-code CI run before the cancellation addition passed both required jobs; a fresh run for the current head is required.
-- Cancellation now has regression coverage for suppression during AI planning and the atomic boundary before provider send. The current commit must pass CI before this behavior is considered verified.
+- GitHub Actions run `47503410280` on code head `b48e69db61fd00212b5b8e7e88fad80d3c6ec9d9`: Unit Tests and PostgreSQL Integration both passed.
+- Unit tests: 246 passed, including Soroush, Telegram, and Rubika cancellation-suppression regressions at AI-planning and pre-send boundaries. PostgreSQL integration: 29 passed.
 - Reliability review fixed partial-startup cleanup in `PlatformRuntimeManager.start()`: an error starting a later thread now signals shutdown and joins already-started loops before propagating the error.
 - The implementation includes platform-scoped runtime, per-platform request quotas, owner-only diagnostics, and repaired test discovery. It remains a draft and is not production code.
 - Render production remains on `main`, Auto Deploy disabled. Latest observed live deploy: `32bd91f726d71f2558eff9fcd2c5a9d3a4bd31f7` (2026-12-01). No production deployment, environment-variable, credential, or database change was made during this checkpoint.
 - Render service `Neptonbot` is Free with one instance. Its health-check path is empty although `GET /health` exists. The available Render connection did not expose a supported service-settings update action, so this remains an infrastructure task.
 - The queried 2026-12-04 to 2026-12-05 log window contained transient polling warnings and an Open-Meteo fallback warning, with no ERROR-level entries returned. This bounded query does not establish that no errors occurred outside the window.
-- Provider-backed tests, authoritative Soroush private-update contract, real owner chat IDs, backup/restore, alerting, and rollback remain release blockers. `/cancel` is detected during inbox persistence and suppresses an active response before delivery; if a provider send has already started, its outcome cannot be recalled. The AI API call itself may finish in the background, but its result is discarded.
+- Provider-backed tests, authoritative Soroush private-update contract, real owner chat IDs, backup/restore, alerting, and rollback remain release blockers. `/cancel` is detected during inbox persistence and suppresses an active response before delivery on all three platforms; if a provider send has already started, its outcome cannot be recalled. The AI API call itself may finish in the background, but its result is discarded.
 
 Do not merge PR #66 or enable `NEPTON_MULTI_PLATFORM_ENABLED=1` until provider-backed and operational blockers are closed. CI success is necessary but not sufficient for production activation.
 

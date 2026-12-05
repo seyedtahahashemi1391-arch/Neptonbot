@@ -515,7 +515,7 @@ class PlatformStorageTests(unittest.TestCase):
             "silent",
         )
         self.assertEqual(
-            consume_platform_request_limit(self.db, "bale", "chat-1", "q1", 105.0, 2, 60),
+            consume_platform_request_limit(self.db, "rubika", "chat-1", "q1", 105.0, 2, 60),
             "allowed",
         )
         self.assertEqual(

@@ -170,7 +170,7 @@ class PlatformRuntimeManagerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             PlatformRuntimeManager(
                 platforms={
-                    "bale": {
+                    "rubika": {
                         "adapter": FakeAdapter(),
                         "plan_builder": lambda item, history: {},
                     }

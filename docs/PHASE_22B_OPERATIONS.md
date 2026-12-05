@@ -127,17 +127,17 @@ single-command (`/weather CITY`) rather than the old multi-turn city prompt.
 Rubika uses its own authenticated Bot API v3 transport and adapter. The
 adapter accepts only private `b0` chat identifiers, maps `StartedBot` to
 `/start`, and translates shared reply keyboards to native chat keypads.
-The endpoint and response contract are based on the published Bot API v3
-conventions; because the official reference was not independently reachable
-during implementation, a real-token smoke test is still mandatory before
-activation. Rubika must never reuse the Telegram/Bale transport.
+The endpoint and response contract were cross-checked against the published
+Bot API v3 reference. Mocked tests cover the adapter mappings, but a real-token
+private-chat smoke test is still mandatory before activation. Rubika must never reuse the Telegram/Bale transport.
 
 
 ## Current release checkpoint — 2026-12-05 (PR #66)
 
-- Current implementation review: PR #66, verified head `92121bb81711e7ae21e5a4bbfa5d2f2fa94a5457`, based directly on main commit `28bd4e782409acf2c76e3f7128aa49369e5d3465`.
-- PR CI run `47497249134`: both `unit-tests` and `postgres-integration` completed successfully.
-- PR #66 reports 240 passing unit tests and successful PostgreSQL integration, including the PostgreSQL-backed quota test.
+- Latest code commit reviewed: `409699720124ac58892dd4f8a3790720011c018b`, based directly on main commit `28bd4e782409acf2c76e3f7128aa49369e5d3465`.
+- GitHub Actions run `47498596111`: both `unit-tests` and `postgres-integration` completed successfully.
+- Unit tests: 241 passed, including a regression test for cleanup after partial runtime thread startup. PostgreSQL integration also passed, including inbox atomicity, worker lifecycle, request quotas, runtime leases, and concurrent worker claims.
+- Reliability review fixed partial-startup cleanup in `PlatformRuntimeManager.start()`: an error starting a later thread now signals shutdown and joins already-started loops before propagating the error.
 - The implementation includes platform-scoped runtime, per-platform request quotas, owner-only diagnostics, and repaired test discovery. It remains a draft and is not production code.
 - Render production remains on `main`, Auto Deploy disabled. Latest observed live deploy: `32bd91f726d71f2558eff9fcd2c5a9d3a4bd31f7` (2026-12-01). No production deployment, environment-variable, credential, or database change was made during this checkpoint.
 - Render service `Neptonbot` is Free with one instance. Its health-check path is empty although `GET /health` exists. The available Render connection did not expose a supported service-settings update action, so this remains an infrastructure task.

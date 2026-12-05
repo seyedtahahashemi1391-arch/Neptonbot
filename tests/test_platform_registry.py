@@ -64,7 +64,7 @@ class PlatformAdapterRegistryTests(unittest.TestCase):
         registry.register(
             "telegram",
             lambda request, is_success: defaults.create(
-                "bale", request=request, is_success=is_success
+                "rubika", request=request, is_success=is_success
             ),
         )
         with self.assertRaises(PlatformRegistryError):

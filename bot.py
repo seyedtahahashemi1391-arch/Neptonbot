@@ -1912,7 +1912,6 @@ def _start_platform_runtime():
     ]
     for platform_id, token_name, admin_name in (
         ("telegram", "TELEGRAM_BOT_TOKEN", "TELEGRAM_ADMIN_CHAT_ID"),
-        ("bale", "BALE_BOT_TOKEN", "BALE_ADMIN_CHAT_ID"),
         ("rubika", "RUBIKA_BOT_TOKEN", "RUBIKA_ADMIN_CHAT_ID"),
     ):
         if platform_id not in active_platforms:

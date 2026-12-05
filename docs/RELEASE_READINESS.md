@@ -50,8 +50,8 @@ The currently observed Render service is on the Free plan with one instance. Thi
 ## Production safety checkpoint
 
 - Render Auto-Deploy remains disabled.
-- The production service has not been deployed with PR #64.
-- Production credentials, environment variables, and database contents have not been changed by this work.
+- PR #66 remains unmerged; the production service has not been deployed with it.
+- No production credentials, environment variables, database schema, or data have been changed in this work. The branch adds idempotent creation of `platform_request_limits`; it will be applied only after a separately approved deployment.
 - The last observed live Render deployment is commit `32bd91f726d71f2558eff9fcd2c5a9d3a4bd31f7`.
 - Do not enable multi-platform activation until the provider-backed release blockers above are closed.
 

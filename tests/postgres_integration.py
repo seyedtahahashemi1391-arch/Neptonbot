@@ -47,6 +47,7 @@ class PostgreSQLIntegrationTests(unittest.TestCase):
                 "platform_dead_letters",
                 "platform_conversation_history",
                 "platform_feedback_pending",
+                "platform_request_limits",
                 "platform_polling_state",
                 "platform_runtime_leases",
                 "bot_state",
@@ -388,6 +389,58 @@ class PostgreSQLIntegrationTests(unittest.TestCase):
             db.execute("DELETE FROM platform_polling_state WHERE platform_id = ?", (platform_id,))
 
 
+
+    def test_platform_request_limit_is_scoped_idempotent_and_resets_on_postgres(self):
+        chat_id = self._chat_id("request-limit")
+        with bot.db_connect() as db:
+            self.assertEqual(
+                bot.consume_platform_request_limit(
+                    db, "telegram", chat_id, "q1", 100.0, 2, 60
+                ),
+                "allowed",
+            )
+        with bot.db_connect() as db:
+            self.assertEqual(
+                bot.consume_platform_request_limit(
+                    db, "telegram", chat_id, "q2", 101.0, 2, 60
+                ),
+                "allowed",
+            )
+        with bot.db_connect() as db:
+            self.assertEqual(
+                bot.consume_platform_request_limit(
+                    db, "telegram", chat_id, "q3", 102.0, 2, 60
+                ),
+                "notice",
+            )
+        with bot.db_connect() as db:
+            self.assertEqual(
+                bot.consume_platform_request_limit(
+                    db, "telegram", chat_id, "q3", 103.0, 2, 60
+                ),
+                "notice",
+            )
+        with bot.db_connect() as db:
+            self.assertEqual(
+                bot.consume_platform_request_limit(
+                    db, "telegram", chat_id, "q4", 104.0, 2, 60
+                ),
+                "silent",
+            )
+        with bot.db_connect() as db:
+            self.assertEqual(
+                bot.consume_platform_request_limit(
+                    db, "bale", chat_id, "q1", 105.0, 2, 60
+                ),
+                "allowed",
+            )
+        with bot.db_connect() as db:
+            self.assertEqual(
+                bot.consume_platform_request_limit(
+                    db, "telegram", chat_id, "q5", 160.0, 2, 60
+                ),
+                "allowed",
+            )
 
     def test_platform_admin_identity_isolated_on_postgres(self):
         from runtime_storage import PlatformInboxStorage, PlatformRuntimeContext

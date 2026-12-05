@@ -1161,6 +1161,11 @@ def db_prepare_response_plan(
                 feedback_action = ?,
                 lease_until = ?
             WHERE id = ? AND status = 'processing' AND locked_by = ?
+              AND NOT EXISTS (
+                  SELECT 1 FROM platform_cancel_requests c
+                  WHERE c.platform_id='soroush'
+                    AND c.platform_queue_id=CAST(message_queue.id AS TEXT)
+              )
         """, (
             serialized,
             history_user,
@@ -1545,7 +1550,7 @@ def db_finish_message(message_id, worker_id):
         """, (message_id,)).fetchone()
         shadow_receipts = db.execute("""
             SELECT COUNT(*) AS total,
-                   SUM(CASE WHEN status='sent' THEN 1 ELSE 0 END) AS sent
+                   SUM(CASE WHEN status IN ('sent', 'cancelled') THEN 1 ELSE 0 END) AS sent
             FROM platform_delivery_outbox
             WHERE platform_id='soroush' AND platform_queue_id=?
         """, (str(message_id),)).fetchone()

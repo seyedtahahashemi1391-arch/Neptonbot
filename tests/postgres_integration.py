@@ -9,6 +9,7 @@ import os
 import time
 import unittest
 import uuid
+from unittest.mock import patch
 
 os.environ.setdefault("BOT_TOKEN", "ci-test-token")
 os.environ.setdefault("CLOUDFLARE_ACCOUNT_ID", "ci-test-account")
@@ -49,6 +50,7 @@ class PostgreSQLIntegrationTests(unittest.TestCase):
                 "platform_feedback_pending",
                 "platform_request_limits",
                 "platform_polling_state",
+                "platform_cancel_requests",
                 "platform_runtime_leases",
                 "bot_state",
             ):
@@ -106,6 +108,55 @@ class PostgreSQLIntegrationTests(unittest.TestCase):
         self.assertEqual([entry["role"] for entry in history], ["user", "assistant"])
         self.assertEqual(bot.db_get_offset(), update_id + 1)
 
+
+    def test_soroush_cancel_suppresses_ai_response_on_postgres(self):
+        chat_id = self._chat_id("cancel")
+        update_id = self._update_id()
+        self.assertTrue(bot.db_enqueue_updates(
+            [(update_id, chat_id, "question while AI is running")], None
+        ))
+        item = bot.db_claim_next_message("postgres-cancel-worker")
+        self.assertIsNotNone(item)
+        bot._runtime_lease_lost.clear()
+
+        def planner_with_cancel(owner_chat_id, message_text):
+            self.assertTrue(bot.db_enqueue_updates(
+                [(self._update_id(), owner_chat_id, "/cancel")], None
+            ))
+            return {
+                "responses": [(owner_chat_id, "this answer must be suppressed")],
+                "history_user": message_text,
+                "history_assistant": "this answer must be suppressed",
+                "clear_history": False,
+                "feedback_action": None,
+            }
+
+        with patch.object(bot, "_platform_rate_limit_decision", return_value="allowed"), patch.object(
+            bot, "build_response_plan", side_effect=planner_with_cancel
+        ), patch.object(bot, "send_one_message") as send:
+            bot._process_claimed_item_impl(item, "postgres-cancel-worker")
+
+        send.assert_not_called()
+        with bot.db_connect() as db:
+            self.assertEqual(
+                db.execute(
+                    "SELECT COUNT(*) AS n FROM message_queue WHERE id=?",
+                    (item["id"],),
+                ).fetchone()["n"],
+                0,
+            )
+            self.assertEqual(
+                db.execute("""
+                    SELECT COUNT(*) AS n FROM platform_cancel_requests
+                    WHERE platform_id='soroush'
+                """).fetchone()["n"],
+                0,
+            )
+            cancel_item = db.execute("""
+                SELECT message_text, status FROM message_queue
+                WHERE chat_id=? ORDER BY id DESC LIMIT 1
+            """, (chat_id,)).fetchone()
+            self.assertEqual((cancel_item["message_text"], cancel_item["status"]), ("/cancel", "pending"))
 
     def test_postgres_workers_claim_distinct_messages_concurrently(self):
         from concurrent.futures import ThreadPoolExecutor

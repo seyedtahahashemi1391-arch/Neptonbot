@@ -29,7 +29,7 @@ Implemented in the PR:
 
 ## Verification
 
-- GitHub Actions run `47502073347` on code head `bef910139c34ee0256891cd0c5cce15c72da6fc4`: both Unit Tests and PostgreSQL Integration completed successfully.
+- GitHub Actions run `47502073347` on earlier code head `bef910139c34ee0256891cd0c5cce15c72da6fc4`: both Unit Tests and PostgreSQL Integration completed successfully. A fresh run is required after the new cancellation-suppression commits.
 - Unit tests: 241 passed, including partial-startup rollback and safe Rubika `/id` bootstrap coverage.
 - PostgreSQL integration: passed, including inbox atomicity, worker lifecycle, quota, runtime lease, and concurrent worker coverage.
 - Automated tests do not prove compatibility with live provider APIs or production readiness.

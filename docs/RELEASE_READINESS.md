@@ -13,7 +13,7 @@ Last reviewed: 2026-12-05
 
 PR #66: https://github.com/seyedtahahashemi1391-arch/Neptonbot/pull/66
 
-Latest application-code head `3ce54ed78954fabbd3db0748dc1e70e8a223a079` has passing CI. The current PR head is `ee863e939bf86b6453e39a55e4ae83f038d1216f`; later commits updated documentation only.
+Latest application-code head `3ce54ed78954fabbd3db0748dc1e70e8a223a079` has passing CI. Current PR head `78132f1bcfeed5911985460ca42c74a88b8dfc89` also has passing CI (run `47532289250`); subsequent commits updated documentation only.
 
 Implemented in the PR:
 - Independent Telegram and Rubika runtime alongside the existing Soroush runtime.
@@ -30,9 +30,9 @@ Implemented in the PR:
 
 ## Verification
 
-- GitHub Actions run `47532049535` on current PR head `ee863e939bf86b6453e39a55e4ae83f038d1216f`: both required jobs (`unit-tests` and `postgres-integration`) completed successfully. The latest application-code head is `3ce54ed78954fabbd3db0748dc1e70e8a223a079`.
-- Unit tests: 246 passed, including Soroush, Telegram, and Rubika cancellation suppression during AI planning and at the atomic pre-send boundary.
-- PostgreSQL integration: 30 tests passed, including the Soroush cancellation path on PostgreSQL.
+- GitHub Actions run `47532289250` on exact PR head `78132f1bcfeed5911985460ca42c74a88b8dfc89`: both `unit-tests` and `postgres-integration` completed successfully.
+- The immediately preceding application-code validation run `47532049535` passed 246 unit tests and 30 PostgreSQL integration tests, including cancellation suppression during AI planning and at the atomic pre-send boundary.
+- The latest run also passed AutoPilot syntax validation, dependency installation, PostgreSQL service initialization, and PostgreSQL integration execution.
 - Automated tests do not prove compatibility with live provider APIs or production readiness.
 
 ## Release blockers — do not bypass
@@ -45,7 +45,7 @@ Implemented in the PR:
 6. Verify the new durable `/cancel` suppression path in credential-backed live smoke tests. The AI provider request itself may finish in the background, but its result is discarded; a provider send already marked `sending` cannot be recalled.
 7. Configure Render's health-check path to `/health`. The endpoint is liveness-only; it does not prove database or provider readiness.
 8. Complete production-like backup/restore, alerting, and rollback tests.
-9. Rubika's official Bot API v3 endpoint, `offset_id` / `next_offset_id` cursor, `sendMessage` keypad fields, `setCommands` payload, and inbound update envelope have been cross-checked against https://rubika.ir/botapi and https://rubika.ir/botapi/methods. The adapter mappings are covered by mocked tests. The remaining Rubika blockers are configuring the owner ID via the restricted `/id` bootstrap and completing a real-token private-chat smoke test (receive, cursor advance, send, keypad, commands, restart/recovery). See `docs/PROVIDER_CONTRACTS.md`.
+9. Rubika's official Bot API v3 endpoint, `offset_id` / `next_offset_id` cursor, `sendMessage` keypad fields, `setCommands` payload, and inbound update envelope have been cross-checked against the provider reference. Adapter mappings are covered by mocked tests; real-token private-chat smoke testing (receive, cursor advance, send, keypad, commands, restart/recovery) remains outstanding. The Rubika owner ID is staged in Render with deployment disabled, but has not been applied to the live process. See `docs/PROVIDER_CONTRACTS.md`.
 
 ## Production checkpoint
 

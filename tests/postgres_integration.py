@@ -48,6 +48,7 @@ class PostgreSQLIntegrationTests(unittest.TestCase):
                 "platform_conversation_history",
                 "platform_feedback_pending",
                 "platform_polling_state",
+                "platform_runtime_leases",
                 "bot_state",
             ):
                 db.execute(f"DELETE FROM {table}")
@@ -387,6 +388,82 @@ class PostgreSQLIntegrationTests(unittest.TestCase):
             db.execute("DELETE FROM platform_polling_state WHERE platform_id = ?", (platform_id,))
 
 
+
+    def test_platform_admin_identity_isolated_on_postgres(self):
+        from runtime_storage import PlatformInboxStorage, PlatformRuntimeContext
+
+        platform_id = f"pgadmin{self.suffix[:8]}"
+        context = PlatformRuntimeContext(platform_id)
+        admin_chat = self._chat_id("platform-admin")
+        with bot.db_connect() as db:
+            storage = PlatformInboxStorage(db)
+            self.assertTrue(storage.set_admin_chat_id(context, admin_chat))
+            self.assertEqual(storage.get_admin_chat_id(context), admin_chat)
+            self.assertIsNone(
+                storage.get_admin_chat_id(PlatformRuntimeContext("soroush"))
+                if platform_id != "soroush" else None
+            )
+            self.assertTrue(storage.set_admin_chat_id(context, None))
+            self.assertIsNone(storage.get_admin_chat_id(context))
+
+    def test_platform_worker_outbox_lifecycle_on_postgres(self):
+        from platform_worker import PlatformWorker
+        from runtime_storage import PlatformInboxStorage, PlatformRuntimeContext
+
+        platform_id = f"pgworker{self.suffix[:8]}"
+        chat_id = self._chat_id("platform-worker")
+        queue_id = f"worker-{self.suffix}"
+        context = PlatformRuntimeContext(platform_id)
+
+        class DeliveryAdapter:
+            def __init__(self):
+                self.platform_id = platform_id
+                self.sent = []
+
+            def send_message(self, target_chat, text, reply_markup=None):
+                self.sent.append((target_chat, text, reply_markup))
+                return True
+
+        adapter = DeliveryAdapter()
+        with bot.db_connect() as db:
+            db.execute("""
+                INSERT INTO platform_message_queue(
+                    platform_id, platform_queue_id, update_id, platform_chat_id,
+                    message_text, queued_at, status, retry_at
+                ) VALUES(?, ?, ?, ?, ?, ?, 'pending', 0)
+            """, (platform_id, queue_id, queue_id, chat_id, "question", time.time()))
+            db.commit()
+            worker = PlatformWorker(
+                context=context,
+                adapter=adapter,
+                storage=PlatformInboxStorage(db),
+                worker_id=f"worker-{self.suffix}",
+                plan_builder=lambda item, history: {
+                    "response_plan": [{"chat_id": item["platform_chat_id"], "text": "answer"}],
+                    "history_user": item["message_text"],
+                    "history_assistant": "answer",
+                },
+            )
+            self.assertEqual(worker.process_once(), "sent")
+            self.assertEqual(adapter.sent, [(chat_id, "answer", None)])
+            self.assertEqual(db.execute("""
+                SELECT COUNT(*) AS n FROM platform_message_queue
+                WHERE platform_id = ? AND platform_queue_id = ?
+            """, (platform_id, queue_id)).fetchone()["n"], 0)
+            self.assertEqual(db.execute("""
+                SELECT status FROM platform_delivery_outbox
+                WHERE platform_id = ? AND platform_queue_id = ? AND response_index = 0
+            """, (platform_id, queue_id)).fetchone()["status"], "sent")
+            history = db.execute("""
+                SELECT role, content FROM platform_conversation_history
+                WHERE platform_id = ? AND platform_chat_id = ?
+                ORDER BY created_at, entry_id
+            """, (platform_id, chat_id)).fetchall()
+            self.assertEqual([(row["role"], row["content"]) for row in history],
+                             [("user", "question"), ("assistant", "answer")])
+            db.execute("DELETE FROM platform_delivery_outbox WHERE platform_id = ?", (platform_id,))
+            db.execute("DELETE FROM platform_conversation_history WHERE platform_id = ?", (platform_id,))
+            db.commit()
 
     def test_platform_inbox_batch_enqueues_messages_on_postgres(self):
         from platform_storage import get_platform_cursor, initialize_platform_delivery_storage, persist_platform_inbox_batch
@@ -791,6 +868,43 @@ class PostgreSQLIntegrationTests(unittest.TestCase):
                 DELETE FROM platform_message_queue WHERE platform_id = ?
             """, (platform_id,))
 
+
+
+    def test_platform_runtime_lease_is_exclusive_and_owner_scoped_on_postgres(self):
+        from platform_storage import (
+            acquire_platform_runtime_lease,
+            renew_platform_runtime_lease,
+            release_platform_runtime_lease,
+        )
+
+        platform_id = f"runtime{self.suffix[:6]}"
+        now = time.time()
+        with bot.db_connect() as db:
+            self.assertTrue(acquire_platform_runtime_lease(
+                db, platform_id, "runtime-owner-a", now, 60.0
+            ))
+            self.assertFalse(acquire_platform_runtime_lease(
+                db, platform_id, "runtime-owner-b", now + 1, 60.0
+            ))
+            self.assertFalse(renew_platform_runtime_lease(
+                db, platform_id, "runtime-owner-b", now + 2, 60.0
+            ))
+            self.assertTrue(renew_platform_runtime_lease(
+                db, platform_id, "runtime-owner-a", now + 2, 60.0
+            ))
+            self.assertFalse(release_platform_runtime_lease(
+                db, platform_id, "runtime-owner-b", now + 3
+            ))
+            self.assertTrue(release_platform_runtime_lease(
+                db, platform_id, "runtime-owner-a", now + 3
+            ))
+            self.assertTrue(acquire_platform_runtime_lease(
+                db, platform_id, "runtime-owner-b", now + 4, 60.0
+            ))
+            db.execute(
+                "DELETE FROM platform_runtime_leases WHERE platform_id = ?",
+                (platform_id,),
+            )
 
     def test_platform_claim_renewal_adapter_on_postgres(self):
         from runtime_storage import PlatformInboxStorage, PlatformRuntimeContext

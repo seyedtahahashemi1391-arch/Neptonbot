@@ -133,6 +133,17 @@ class PlatformRuntimeStorage(Protocol):
         ...
 
 
+    def get_admin_chat_id(
+        self, context: PlatformRuntimeContext
+    ) -> str | None:
+        ...
+
+    def set_admin_chat_id(
+        self, context: PlatformRuntimeContext, chat_id: str | int | None
+    ) -> bool:
+        ...
+
+
 class PlatformInboxStorage:
     """Concrete provider-neutral adapter for platform-scoped runtime storage.
 
@@ -262,6 +273,17 @@ class PlatformInboxStorage:
             self._db, context.platform_id, chat_id, pending
         )
 
+    def is_feedback_pending(
+        self, context: PlatformRuntimeContext, chat_id: str
+    ) -> bool:
+        from platform_storage import is_platform_feedback_pending
+
+        if not isinstance(context, PlatformRuntimeContext):
+            raise TypeError("context must be a PlatformRuntimeContext")
+        return is_platform_feedback_pending(
+            self._db, context.platform_id, chat_id
+        )
+
 
     def get_delivery(
         self, context: PlatformRuntimeContext, queue_id: str, response_index: int
@@ -336,6 +358,25 @@ class PlatformInboxStorage:
         return renew_platform_claim(
             self._db, context.platform_id, queue_id, worker_id, lease_until
         )
+
+
+    def get_admin_chat_id(
+        self, context: PlatformRuntimeContext
+    ) -> str | None:
+        from platform_storage import get_platform_admin_chat_id
+
+        if not isinstance(context, PlatformRuntimeContext):
+            raise TypeError("context must be a PlatformRuntimeContext")
+        return get_platform_admin_chat_id(self._db, context.platform_id)
+
+    def set_admin_chat_id(
+        self, context: PlatformRuntimeContext, chat_id: str | int | None
+    ) -> bool:
+        from platform_storage import set_platform_admin_chat_id
+
+        if not isinstance(context, PlatformRuntimeContext):
+            raise TypeError("context must be a PlatformRuntimeContext")
+        return set_platform_admin_chat_id(self._db, context.platform_id, chat_id)
 
 
     def claim_next(

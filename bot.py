@@ -15,7 +15,8 @@ import requests
 from requests.adapters import HTTPAdapter
 from flask import Flask, jsonify
 import sentry_sdk
-from platform_adapters import SoroushPlusAdapter
+from platform_adapters import SoroushPlusAdapter  # retained for legacy test/integration patch points
+from platform_registry import build_default_registry
 from platform_storage import mirror_soroush_inbox_batch_in_transaction
 from sentry_sdk import metrics as sentry_metrics
 from sentry_sdk.integrations.logging import LoggingIntegration
@@ -62,6 +63,7 @@ if AI_MODE not in {"auto", "cloudflare", "rules"}:
 AI_CIRCUIT_FAILURE_THRESHOLD = _env_int("NEPTON_AI_CIRCUIT_FAILURES", 3, 1, 10)
 AI_CIRCUIT_COOLDOWN = _env_int("NEPTON_AI_CIRCUIT_COOLDOWN", 60, 15, 600)
 VERSION = "3.3.24"
+MULTI_PLATFORM_ENABLED = os.getenv("NEPTON_MULTI_PLATFORM_ENABLED", "0").strip().lower() in {"1", "true", "yes", "on"}
 ADMIN_CHAT_ID = os.getenv("NEPTON_ADMIN_CHAT_ID", "").strip()
 
 SOROUSH_API = f"https://api.splus.ir/bot{BOT_TOKEN}"
@@ -1790,6 +1792,119 @@ _poll_health_lock = threading.Lock()
 _last_poll_success_at = None
 _last_poll_error_at = None
 _last_poll_error_type = None
+_platform_runtime_manager = None
+
+
+def _start_platform_runtime():
+    global _platform_runtime_manager
+    if not MULTI_PLATFORM_ENABLED:
+        logger.info("Multi-platform runtime disabled; Soroush remains the only active provider")
+        return False
+
+    from platform_registry import build_default_registry
+    from platform_runtime import PlatformRuntimeManager, resolve_active_platform
+    from platform_transports import create_registered_bot_api_adapter
+    from runtime_storage import PlatformInboxStorage, PlatformRuntimeContext
+
+    try:
+        active_platform = resolve_active_platform(os.getenv("NEPTON_ACTIVE_PLATFORM"))
+    except ValueError as exc:
+        logger.error("Multi-platform activation refused: %s", str(exc))
+        return False
+    if active_platform is None:
+        logger.warning(
+            "Multi-platform flag is enabled but NEPTON_ACTIVE_PLATFORM is unset; "
+            "no external provider will be started"
+        )
+        return False
+
+    registry = build_default_registry()
+    configured = {}
+    commands = [
+        {"command": "start", "description": "شروع"},
+        {"command": "help", "description": "راهنمای ربات"},
+        {"command": "feedback", "description": "ارسال نظر"},
+        {"command": "cancel", "description": "لغو"},
+        {"command": "admin", "description": "پنل مدیریت"},
+        {"command": "reset", "description": "پاک کردن حافظه"},
+        {"command": "market", "description": "قیمت بازار"},
+        {"command": "weather", "description": "هواشناسی شهر"},
+        {"command": "search", "description": "جست‌وجوی وب"},
+    ]
+    for platform_id, token_name, admin_name in (
+        ("telegram", "TELEGRAM_BOT_TOKEN", "TELEGRAM_ADMIN_CHAT_ID"),
+        ("bale", "BALE_BOT_TOKEN", "BALE_ADMIN_CHAT_ID"),
+        ("rubika", "RUBIKA_BOT_TOKEN", "RUBIKA_ADMIN_CHAT_ID"),
+    ):
+        if platform_id != active_platform:
+            continue
+        if not os.getenv(token_name, "").strip():
+            logger.error("Selected platform has no configured provider token platform=%s", platform_id)
+            return False
+        try:
+            configured_admin = os.getenv(admin_name, "").strip()
+            if platform_id == "rubika" and configured_admin and not configured_admin.startswith("b0"):
+                raise ValueError("RUBIKA_ADMIN_CHAT_ID must be a private b0 chat identifier")
+            if platform_id == "rubika":
+                from platform_transports import create_registered_rubika_adapter
+                adapter = create_registered_rubika_adapter(registry)
+            else:
+                adapter = create_registered_bot_api_adapter(registry, platform_id)
+            try:
+                if not adapter.register_commands(commands):
+                    logger.warning("Provider command registration was not confirmed platform=%s", platform_id)
+            except Exception as exc:
+                logger.warning(
+                    "Provider command registration failed platform=%s error_type=%s",
+                    platform_id, type(exc).__name__,
+                )
+            configured[platform_id] = {
+                "adapter": adapter,
+                "plan_builder": make_platform_plan_builder(platform_id),
+            }
+            if configured_admin:
+                context = PlatformRuntimeContext(platform_id)
+                with db_connect() as db:
+                    PlatformInboxStorage(db).set_admin_chat_id(context, configured_admin)
+        
+        except Exception as exc:
+            logger.error(
+                "Multi-platform adapter configuration skipped platform=%s error_type=%s",
+                platform_id, type(exc).__name__,
+            )
+
+    if not configured:
+        logger.warning(
+            "Multi-platform runtime could not configure the selected provider"
+        )
+        return False
+
+    manager = PlatformRuntimeManager(
+        platforms=configured,
+        db_factory=db_connect,
+        worker_count=1,
+    )
+    # Publish before starting threads so startup rollback can always stop a
+    # partially initialized manager if thread creation fails.
+    _platform_runtime_manager = manager
+    manager.start()
+    logger.info(
+        "Multi-platform runtime started platforms=%s",
+        ",".join(sorted(configured)),
+    )
+    return True
+
+
+def _stop_platform_runtime():
+    global _platform_runtime_manager
+    manager = _platform_runtime_manager
+    _platform_runtime_manager = None
+    if manager is not None:
+        snapshot = manager.stop(timeout=8.0)
+        logger.info(
+            "Multi-platform runtime stopped alive_threads=%s",
+            snapshot.get("threads_alive"),
+        )
 
 
 def _record_poll_success():
@@ -2701,7 +2816,7 @@ def _offline_fallback_answer(user_text):
     )
 
 
-def call_ai(chat_id, user_text, reply_context=None):
+def call_ai(chat_id, user_text, reply_context=None, history_override=None):
     if _is_chamran_40_line_essay_request(user_text):
         logger.info("Using reviewed deterministic 40-line essay for Shahid Chamran request")
         return _chamran_40_line_essay()
@@ -2739,7 +2854,11 @@ def call_ai(chat_id, user_text, reply_context=None):
     messages = [{"role": "system", "content": SYSTEM_PROMPT}]
 
     stage_started = time.perf_counter()
-    history = get_history(chat_id)
+    history = (
+        list(history_override)
+        if history_override is not None
+        else get_history(chat_id)
+    )
     logger.info("TIMING ai_history_ms=%.0f", (time.perf_counter() - stage_started) * 1000)
     messages.extend(history)
     if reply_context:
@@ -2970,15 +3089,17 @@ def api_result_is_success(result):
 
 _soroush_adapter = None
 _soroush_adapter_lock = threading.Lock()
+_platform_adapter_registry = build_default_registry()
 
 
 def get_soroush_adapter():
-    """Return the shared Soroush adapter without changing transport semantics."""
+    """Return the shared Soroush adapter through the central registry."""
     global _soroush_adapter
     if _soroush_adapter is None:
         with _soroush_adapter_lock:
             if _soroush_adapter is None:
-                _soroush_adapter = SoroushPlusAdapter(
+                _soroush_adapter = _platform_adapter_registry.create(
+                    "soroush",
                     request=soroush_request,
                     is_success=api_result_is_success,
                 )
@@ -3115,14 +3236,25 @@ def _reply_context_text(message):
 def extract_message(update):
     if not isinstance(update, dict):
         return None
+    # Nepton is private-chat-only. Require an explicit private chat type;
+    # reject group/channel and unclassified envelopes (fail closed).
+    if update.get("channel_post") is not None:
+        return None
     message = (
         update.get("message")
         or update.get("edited_message")
         or update.get("new_message")
-        or update.get("channel_post")
         or update
     )
     if not isinstance(message, dict):
+        return None
+    chat_meta = message.get("chat")
+    chat_type = (
+        chat_meta.get("type")
+        if isinstance(chat_meta, dict)
+        else message.get("chat_type")
+    )
+    if not isinstance(chat_type, str) or chat_type.strip().lower() != "private":
         return None
 
     message_text = message.get("text")
@@ -3585,6 +3717,120 @@ def build_response_plan(chat_id, text):
     }
 
 
+def make_platform_plan_builder(platform_id):
+    """Build a platform-scoped planner using the existing Nepton AI services.
+
+    The caller owns the worker lifecycle. Each invocation reads only the
+    selected platform's admin and feedback state; conversation history is
+    supplied by PlatformWorker and never fetched from legacy Soroush tables.
+    """
+    from platform_core import NeptonPlatformCore
+    from runtime_storage import PlatformInboxStorage, PlatformRuntimeContext
+
+    context = PlatformRuntimeContext(platform_id)
+
+    def platform_command_handler(text, chat_id):
+        stripped = text.strip()
+        command = stripped.split(maxsplit=1)[0].split("@", 1)[0].lower()
+        normalized = normalize_text(stripped)
+        if command == "/market" or normalized == normalize_text("💰 قیمت بازار"):
+            try:
+                return get_live_market_prices()
+            except (TransientAPIError, UserVisibleError):
+                return "منبع قیمت بازار فعلاً در دسترس نیست؛ قیمت قدیمی یا حدسی نمایش داده نمی‌شود."
+            except Exception:
+                logger.warning("Platform market command failed platform=%s", platform_id, exc_info=True)
+                return "منبع قیمت بازار فعلاً در دسترس نیست؛ عددی حدس نمی‌زنم."
+        if command == "/search":
+            query = stripped.partition(" ")[2].strip()
+            if not query:
+                return "عبارت جست‌وجو را بعد از دستور بنویس؛ مثال: /search آخرین اخبار فناوری"
+            try:
+                return get_live_web_results(query)
+            except (TransientAPIError, UserVisibleError):
+                return "جست‌وجوی وب فعلاً در دسترس نیست."
+        if command == "/weather" or stripped == "🌦 هواشناسی":
+            query = stripped.partition(" ")[2].strip() if command == "/weather" else ""
+            if not query:
+                return "برای دریافت هواشناسی، نام شهر را بعد از دستور بنویس؛ مثال: /weather تهران"
+            try:
+                return get_live_weather("هواشناسی " + query)
+            except (TransientAPIError, UserVisibleError):
+                return "سرویس هواشناسی فعلاً در دسترس نیست؛ پیش‌بینی حدسی ارائه نمی‌شود."
+        if stripped in {"📊 وضعیت پلتفرم", "❔ راهنمای مدیریت"}:
+            with db_connect() as db:
+                storage = PlatformInboxStorage(db)
+                configured_admin = storage.get_admin_chat_id(context)
+                if configured_admin is None or str(chat_id) != str(configured_admin):
+                    return "این کنترل فقط برای مدیر همین پلتفرم فعال است."
+                if stripped == "❔ راهنمای مدیریت":
+                    return (
+                        "راهنمای مدیریت: این پنل فقط آمار صف، پیام‌های نیازمند بررسی "
+                        "و وضعیت ارسال را نشان می‌دهد؛ محتوای پیام کاربران قابل مشاهده نیست."
+                    )
+                pending = db.execute(
+                    "SELECT COUNT(*) AS n FROM platform_message_queue WHERE platform_id=? AND status='pending'",
+                    (platform_id,),
+                ).fetchone()["n"]
+                processing = db.execute(
+                    "SELECT COUNT(*) AS n FROM platform_message_queue WHERE platform_id=? AND status='processing'",
+                    (platform_id,),
+                ).fetchone()["n"]
+                dead = db.execute(
+                    "SELECT COUNT(*) AS n FROM platform_dead_letters WHERE platform_id=? AND status='open'",
+                    (platform_id,),
+                ).fetchone()["n"]
+                uncertain = db.execute(
+                    "SELECT COUNT(*) AS n FROM platform_delivery_outbox WHERE platform_id=? AND status='uncertain'",
+                    (platform_id,),
+                ).fetchone()["n"]
+            return (
+                f"📊 وضعیت {platform_id}\\n"
+                f"در انتظار: {pending} | در حال پردازش: {processing}\\n"
+                f"پیام‌های نیازمند بررسی: {dead} | ارسال نامشخص: {uncertain}"
+            )
+        return None
+
+    def platform_ai_responder(text, history, reply_context):
+        try:
+            return call_ai(
+                "platform:" + platform_id,
+                text,
+                reply_context=reply_context,
+                history_override=history,
+            )
+        except UserVisibleError as exc:
+            return str(exc)
+
+    core = NeptonPlatformCore(
+        ai_responder=platform_ai_responder,
+        is_creator_question=is_creator_question,
+        creator_answer=CREATOR_ANSWER,
+        fixed_answer=get_fixed_conversation_answer,
+        command_handler=platform_command_handler,
+        start_message=START_MESSAGE,
+        help_message=HELP_MESSAGE,
+        max_message_length=MAX_MESSAGE_LENGTH,
+        reply_context_prefix=REPLY_CONTEXT_PREFIX,
+    )
+
+    def build(item, history):
+        with db_connect() as db:
+            storage = PlatformInboxStorage(db)
+            admin_chat_id = storage.get_admin_chat_id(context)
+            feedback_pending = storage.is_feedback_pending(
+                context, str(item["platform_chat_id"])
+            )
+        return core.build(
+            item,
+            history,
+            admin_chat_id=admin_chat_id,
+            feedback_pending=feedback_pending,
+        )
+
+    return build
+
+
 def flatten_response_plan(responses, reply_markup=None):
     """Convert responses into durable, individually acknowledged chunks."""
     plan = []
@@ -4015,6 +4261,7 @@ def start_runtime_services():
             db_recover_interrupted_jobs()
             load_persistent_runtime_state()
             register_bot_commands()
+            _start_platform_runtime()
 
             _polling_stop.clear()
             _queue_wakeup.clear()
@@ -4049,6 +4296,7 @@ def start_runtime_services():
 def shutdown_runtime():
     global _runtime_active
     _polling_stop.set()
+    _stop_platform_runtime()
     _queue_wakeup.set()
     current = threading.current_thread()
     with _service_lock:

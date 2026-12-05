@@ -21,13 +21,10 @@ Implementation cross-check in `platform_adapters.py` and `platform_transports.py
 - Reads the wrapped `update` envelope and filters non-user events.
 - Translates shared reply keyboards to native `chat_keypad` rows and `button_text`.
 - Uses `setCommands` with `bot_commands`.
-- Keeps Rubika isolated from the Telegram/Bale HTTP adapter.
+- Keeps Rubika isolated from the Telegram HTTP adapter.
 
 Automated adapter tests cover these mappings, including opaque cursor forwarding, keypad translation, and command registration. These are contract/unit tests with mocked transport; they do not prove a live bot token can receive and send successfully. A credential-backed private-chat smoke test remains mandatory.
 
-## Bale — partially corroborated, live verification pending
-
-Endpoint currently implemented: `https://tapi.bale.ai/bot{token}/{method}` with Telegram-compatible `ok` / `result` envelope and `getUpdates` / `sendMessage` methods. Public implementation references corroborate this pattern, but this review did not independently verify the complete current official Bale schema. Keep real-token private-chat smoke tests as a release blocker.
 
 ## Soroush Plus — authoritative contract still required
 

@@ -97,3 +97,12 @@ Do not merge PR #66, configure provider secrets, or enable multi-platform activa
 - Latest PR #66 docs-only head `5aa899b7a3dbb7f0c9517af8b42b54ab303563ed` passed GitHub Actions run `47644840380`: `unit-tests` and `postgres-integration` both completed successfully.
 - No application-code files changed after the previously verified code head `ceda784e7a6729606a337401048bd8591969764e`; this run also confirms the documentation-only updates do not break the required CI jobs.
 - This is CI evidence only. The isolated staging runtime findings and all credential-backed release blockers remain open.
+
+
+## AutoPilot follow-up — 2026-12-06 11:47 UTC
+
+- Scheduled run `47644932338` on the post-PR-67 main commit failed only in the autonomous-maintenance step. Credential detection and agent syntax validation passed. Cloudflare AI returned a truncated response with `finish_reason=length` under the old 2,500 completion-token cap; the agent stopped safely without applying a patch.
+- PR #68 raised the bounded completion-token budget to 6,000 and made source-context assembly omit an entire file when it would exceed the context budget, rather than supplying a truncated file. CI run `47645583439` passed both `unit-tests` and `postgres-integration` on exact head `6296da072125ec2caa3a0791fe6988a5ef1d6242`.
+- PR #68 was squash-merged to main as `8ddfcd2eab6843a1e18b6d892e2a46cb6c28650c`. This updates only AutoPilot maintenance tooling and its test; it does not deploy or activate the NeptonBot runtime.
+- AutoPilot remains pending operational verification until a scheduled run on the new main commit completes successfully. The green CI result verifies tests, not the live Cloudflare AI integration.
+- The multi-platform PR remains Draft. Production remains on the existing Soroush Plus deployment; Telegram/Rubika live validation, Soroush inbound-schema confirmation, isolated PostgreSQL staging, and operational recovery drills are still blockers.

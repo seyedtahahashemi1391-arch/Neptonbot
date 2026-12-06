@@ -194,5 +194,37 @@ class AutoPilotCloudflareRequestTests(unittest.TestCase):
             ask("Improve tests", "source context")
 
 
+class AutoPilotContextSafetyTests(unittest.TestCase):
+    def test_context_prioritizes_complete_bot_test_and_never_truncates_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "tests").mkdir()
+            (root / "tests" / "test_bot.py").write_text("COMPLETE_TEST_SOURCE\\n", encoding="utf-8")
+            (root / "bot.py").write_text("BOT_SOURCE_MUST_NOT_BE_PARTIAL\\n", encoding="utf-8")
+
+            with patch("tools.autopilot_agent.ROOT", root), patch(
+                "tools.autopilot_agent.MAX_CONTEXT", 60
+            ):
+                source = autopilot_agent.context()
+
+            self.assertIn("===== tests/test_bot.py =====", source)
+            self.assertIn("COMPLETE_TEST_SOURCE", source)
+            self.assertNotIn("BOT_SOURCE_MUST_NOT_BE_PARTIAL", source)
+
+    @patch("tools.autopilot_agent.validate", side_effect=PatchApplyError("context mismatch"))
+    @patch("tools.autopilot_agent.ask", side_effect=[
+        {"summary": "unsafe patch", "patch": "diff --git invalid"},
+        {"summary": "still unsafe", "patch": "diff --git invalid"},
+    ])
+    @patch("builtins.print")
+    def test_invalid_patch_after_single_repair_is_skipped_safely(
+        self, _print, mocked_ask, _mocked_validate
+    ):
+        result = request_valid_patch("task policy", "complete source")
+
+        self.assertEqual(result["patch"], "")
+        self.assertEqual(mocked_ask.call_count, 2)
+
+
 if __name__ == "__main__":
     unittest.main()

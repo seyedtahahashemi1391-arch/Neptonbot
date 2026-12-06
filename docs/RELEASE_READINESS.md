@@ -90,3 +90,10 @@ Do not merge PR #66, configure provider secrets, or enable multi-platform activa
 - Platform worker loops also logged `OperationalError` while using the staging SQLite fallback. The connector logs expose only the exception type, so the precise SQLite cause is not established. This is not evidence of a production PostgreSQL failure; it is an unresolved staging-runtime finding that must be investigated before release.
 - The staging service was suspended after the bounded test to stop polling with synthetic credentials. It can be resumed for credential-backed tests after secure staging credentials and an isolated PostgreSQL database are configured.
 - Production Render service was not changed, no production deployment occurred, no real secret values were read or copied, and PR #66 remains Draft. No live receive/send, cursor, restart, or cancellation test has passed.
+
+
+## Follow-up verification — 2026-12-06 11:39 UTC
+
+- Latest PR #66 docs-only head `5aa899b7a3dbb7f0c9517af8b42b54ab303563ed` passed GitHub Actions run `47644840380`: `unit-tests` and `postgres-integration` both completed successfully.
+- No application-code files changed after the previously verified code head `ceda784e7a6729606a337401048bd8591969764e`; this run also confirms the documentation-only updates do not break the required CI jobs.
+- This is CI evidence only. The isolated staging runtime findings and all credential-backed release blockers remain open.

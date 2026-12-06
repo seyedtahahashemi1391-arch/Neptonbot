@@ -156,3 +156,15 @@ Do not merge PR #66 or enable `NEPTON_MULTI_PLATFORM_ENABLED=1` until provider-b
 - Confirmed environment-variable keys include `RUBIKA_ADMIN_CHAT_ID`; the value is staged with deployment disabled and will not affect the running process until an approved deploy.
 - `NEPTON_MULTI_PLATFORM_ENABLED` and `NEPTON_ACTIVE_PLATFORMS` are absent. Keep multi-platform activation disabled; Soroush remains on the legacy runtime.
 - No secret values were read. No merge or deploy was performed.
+
+
+## Verification checkpoint — 2026-12-06 (supersedes earlier CI snapshots)
+
+- Current PR #66 head: `654d7df96433876f765092983bdbe36a6a2d57a4`.
+- GitHub Actions run `47639889652` completed successfully on that exact PR head. Both `unit-tests` and `postgres-integration` jobs passed. This is the latest verified CI result for the PR head at this checkpoint.
+- PR #67 was squash-merged into `main` as `03b5dbaaec26551a201198e6bd01f9f828cdbdad`. Main CI run `47640742496` completed successfully; both required jobs passed.
+- The PR branch is one commit behind the current `main` branch. GitHub reports the PR as mergeable, but it remains Draft; revalidate after the branch is synchronized or GitHub refreshes its merge base.
+- AutoPilot's last scheduled run before the PR #67 fix was run `47639927224` at 2026-12-06 10:43 UTC. Its credential check and Python syntax validation passed, but the generated patch failed `git apply --check` because of trailing whitespace and a hunk mismatch in `tests/test_bot.py`. The corrective AutoPilot changes are now on `main`; no scheduled run on the post-merge commit has yet been observed. Do not mark AutoPilot operational until that run completes successfully.
+- Render production remains on commit `32bd91f726d71f2558eff9fcd2c5a9d3a4bd31f7` from 2026-12-01. Auto Deploy is disabled. No deployment, runtime activation, database change, or secret-value read occurred during this checkpoint.
+- The Render service still has no configured health-check path. Multi-platform activation variables remain absent; production remains on its existing runtime.
+- Release blockers remain: credential-backed private-chat receive/send/restart tests for Telegram, Rubika, and Soroush Plus; authoritative Soroush inbound schema; live Rubika cursor/send/keypad validation; live `/cancel` delivery-boundary verification; Render health-check configuration; and backup/restore, alerting, and rollback drills.

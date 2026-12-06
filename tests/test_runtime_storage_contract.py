@@ -57,8 +57,25 @@ class _MinimalStorage:
     def get_history(self, context, chat_id, limit):
         return []
 
+    def consume_request_limit(
+        self, context, chat_id, queue_id, now, max_requests, window_seconds
+    ):
+        return "allowed"
+
     def set_feedback_pending(self, context, chat_id, pending):
         return None
+
+    def get_admin_chat_id(self, context):
+        return None
+
+    def is_cancel_requested(self, context, queue_id):
+        return False
+
+    def cancel_item(self, context, queue_id, worker_id):
+        return False
+
+    def set_admin_chat_id(self, context, chat_id):
+        return True
 
 
 class RuntimeStorageContractTests(unittest.TestCase):
@@ -142,8 +159,7 @@ class RuntimeStorageContractTests(unittest.TestCase):
                 self.db.rollback()
 
 
-if __name__ == "__main__":
-    unittest.main()
+
 
 
 class PlatformInboxAdapterTests(unittest.TestCase):
@@ -172,6 +188,18 @@ class PlatformInboxAdapterTests(unittest.TestCase):
             CREATE TABLE platform_feedback_pending (
                 platform_id TEXT NOT NULL, platform_chat_id TEXT NOT NULL,
                 PRIMARY KEY(platform_id, platform_chat_id)
+            )
+        """)
+        self.db.execute("""
+            CREATE TABLE platform_cancel_requests (
+                platform_id TEXT NOT NULL, platform_queue_id TEXT NOT NULL,
+                requested_at REAL NOT NULL,
+                PRIMARY KEY(platform_id, platform_queue_id)
+            )
+        """)
+        self.db.execute("""
+            CREATE TABLE platform_admin_identity (
+                platform_id TEXT PRIMARY KEY, platform_chat_id TEXT NOT NULL
             )
         """)
         self.db.execute("""
@@ -295,6 +323,13 @@ class PlatformInboxAdapterTests(unittest.TestCase):
         self.assertFalse(is_platform_feedback_pending(self.db, "soroush", "chat-1"))
         self.storage.set_feedback_pending(self.context, "chat-1", False)
         self.assertFalse(is_platform_feedback_pending(self.db, "rubika", "chat-1"))
+
+    def test_platform_admin_identity_is_scoped_and_validated(self):
+        self.assertTrue(self.storage.set_admin_chat_id(self.context, "admin-rubika"))
+        self.assertEqual(self.storage.get_admin_chat_id(self.context), "admin-rubika")
+        self.assertIsNone(self.storage.get_admin_chat_id(PlatformRuntimeContext("soroush")))
+        self.assertTrue(self.storage.set_admin_chat_id(self.context, None))
+        self.assertIsNone(self.storage.get_admin_chat_id(self.context))
 
     def test_platform_history_rejects_invalid_limit(self):
         for limit in (0, -1, True, 1.5):
@@ -756,3 +791,7 @@ class PlatformInboxAdapterTests(unittest.TestCase):
             ("message-1","chat-1","hello","pending"),
         )
         self.assertEqual(get_platform_cursor(self.db,"rubika"),"provider-cursor-3")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -111,14 +111,26 @@ class SoroushPlusAdapter:
 
     @classmethod
     def normalize_update(cls, update: Mapping[str, Any]) -> NormalizedMessage | None:
+        if update.get("channel_post") is not None:
+            return None
         message: Any = (
             update.get("message")
             or update.get("edited_message")
             or update.get("new_message")
-            or update.get("channel_post")
             or update
         )
         if not isinstance(message, dict):
+            return None
+        chat_meta = message.get("chat")
+        if isinstance(chat_meta, Mapping):
+            chat_type = chat_meta.get("type")
+            # A missing type may use the explicit legacy fallback, but an
+            # explicit group/channel type must never be overridden by it.
+            if chat_type is None:
+                chat_type = message.get("chat_type")
+        else:
+            chat_type = message.get("chat_type")
+        if not isinstance(chat_type, str) or chat_type.strip().lower() != "private":
             return None
 
         text = message.get("text")
@@ -261,20 +273,42 @@ class RubikaAdapter:
         envelope = update.get("update")
         if isinstance(envelope, Mapping):
             update = envelope
+
+        event_type = update.get("type")
+        chat_id = update.get("chat_id")
+        # Rubika private bot conversations use b0 chat GUIDs. Reject unknown
+        # and group-like identifiers rather than accidentally accepting them.
+        if not isinstance(chat_id, str) or not chat_id.startswith("b0"):
+            return None
+
+        update_id = update.get("update_id")
         message = update.get("new_message")
-        if not isinstance(message, Mapping):
+        if event_type == "StartedBot":
+            if update_id is None:
+                return None
+            return NormalizedMessage(
+                platform=RubikaAdapter.platform_id,
+                update_id=str(update_id),
+                chat_id=chat_id,
+                text="/start",
+            )
+
+        if event_type not in {None, "NewMessage"} or not isinstance(message, Mapping):
+            return None
+        if message.get("sender_type") != "User":
             return None
         text = message.get("text")
-        chat_id = update.get("chat_id") or message.get("chat_id")
-        if not isinstance(text, str) or not chat_id:
+        if not isinstance(text, str) or not text:
             return None
         message_id = message.get("message_id")
         if message_id is None:
-            message_id = update.get("update_id")
+            message_id = update_id
+        if message_id is None:
+            return None
         return NormalizedMessage(
             platform=RubikaAdapter.platform_id,
-            update_id=str(message_id) if message_id is not None else None,
-            chat_id=str(chat_id),
+            update_id=str(message_id),
+            chat_id=chat_id,
             text=text,
         )
 
@@ -287,6 +321,8 @@ class RubikaAdapter:
         next_offset = data.get("next_offset_id")
         if not isinstance(updates, list):
             raise AdapterError("Rubika getUpdates response has no updates list")
+        if updates and (not isinstance(next_offset, str) or not next_offset):
+            raise AdapterError("Rubika getUpdates response is missing next_offset_id")
         if next_offset is not None and (not isinstance(next_offset, str) or not next_offset):
             raise AdapterError("Rubika next_offset_id must be a non-empty string")
         normalized = tuple(
@@ -298,23 +334,52 @@ class RubikaAdapter:
         return UpdateBatch(messages=normalized, next_offset=next_offset)
 
     def send_message(self, chat_id: str, text: str, reply_markup: Any = None) -> bool:
-        if not isinstance(chat_id, str) or not chat_id:
-            raise ValueError("chat_id must be a non-empty string")
+        if not isinstance(chat_id, str) or not chat_id.startswith("b0"):
+            raise ValueError("Rubika delivery is restricted to private b0 chat identifiers")
         if not isinstance(text, str) or not text:
             raise ValueError("Refusing to send an empty message")
         payload: dict[str, Any] = {"chat_id": chat_id, "text": text}
         if reply_markup is not None:
             if not isinstance(reply_markup, Mapping):
-                raise ValueError("Rubika reply_markup must use native Bot API fields")
-            allowed = {"inline_keypad", "chat_keypad", "chat_keypad_type", "reply_to_message_id"}
-            if not set(reply_markup).issubset(allowed):
-                raise ValueError("Unsupported Rubika reply_markup field")
-            payload.update(reply_markup)
+                raise ValueError("Rubika reply_markup must be a mapping")
+            if "keyboard" in reply_markup:
+                rows = reply_markup.get("keyboard")
+                if not isinstance(rows, list):
+                    raise ValueError("Shared keyboard rows must be a list")
+                native_rows = []
+                for row_index, row in enumerate(rows):
+                    if not isinstance(row, list) or not row:
+                        raise ValueError("Each shared keyboard row must be a non-empty list")
+                    buttons = []
+                    for button_index, button in enumerate(row):
+                        if not isinstance(button, Mapping) or not isinstance(button.get("text"), str):
+                            raise ValueError("Shared keyboard buttons require text")
+                        buttons.append({
+                            "id": f"nepton-{row_index}-{button_index}",
+                            "type": "Simple",
+                            "button_text": button["text"],
+                        })
+                    native_rows.append({"buttons": buttons})
+                payload["chat_keypad"] = {
+                    "rows": native_rows,
+                    "resize_keyboard": bool(reply_markup.get("resize_keyboard", True)),
+                    "one_time_keyboard": bool(reply_markup.get("one_time_keyboard", False)),
+                }
+                payload["chat_keypad_type"] = "New"
+            else:
+                allowed = {"inline_keypad", "chat_keypad", "chat_keypad_type", "reply_to_message_id"}
+                if not set(reply_markup).issubset(allowed):
+                    raise ValueError("Unsupported Rubika reply_markup field")
+                payload.update(reply_markup)
         response = self._request("sendMessage", payload)
         if not self._is_success(response):
             return False
         message_id = self._data(response).get("message_id")
-        return isinstance(message_id, str) and bool(message_id)
+        return (
+            isinstance(message_id, (str, int))
+            and not isinstance(message_id, bool)
+            and bool(str(message_id))
+        )
 
     def register_commands(self, commands: Sequence[Mapping[str, str]]) -> bool:
         response = self._request("setCommands", {"bot_commands": [dict(item) for item in commands]})
@@ -350,7 +415,12 @@ class _TelegramCompatibleAdapter:
         if not isinstance(message, Mapping):
             return None
         chat = message.get("chat")
-        chat_id = chat.get("id") if isinstance(chat, Mapping) else None
+        # Nepton is private-chat-only. Require an explicit provider chat type;
+        # unknown/missing types fail closed rather than accidentally accepting
+        # group, channel, or otherwise unclassified updates.
+        if not isinstance(chat, Mapping) or chat.get("type") != "private":
+            return None
+        chat_id = chat.get("id")
         text = message.get("text")
         if not isinstance(text, str) or not isinstance(chat_id, (str, int)) or not str(chat_id):
             return None
@@ -432,10 +502,4 @@ class TelegramAdapter(_TelegramCompatibleAdapter):
     platform_id = "telegram"
     base_url = "https://api.telegram.org"
 
-
-class BaleAdapter(_TelegramCompatibleAdapter):
-    """Bale Bot API adapter; its core HTTP envelope is Telegram-compatible."""
-
-    platform_id = "bale"
-    base_url = "https://tapi.bale.ai"
 

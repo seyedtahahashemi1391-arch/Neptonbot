@@ -132,7 +132,7 @@ class AutoPilotCloudflareRequestTests(unittest.TestCase):
         request = urlopen.call_args.args[0]
         payload = json.loads(request.data.decode("utf-8"))
         self.assertEqual(result["summary"], "Add a focused test")
-        self.assertEqual(payload["max_completion_tokens"], 2500)
+        self.assertEqual(payload["max_completion_tokens"], 6000)
         self.assertEqual(payload["chat_template_kwargs"], {"enable_thinking": False})
         self.assertEqual(payload["response_format"], {"type": "json_object"})
         self.assertEqual(payload["temperature"], 0.0)

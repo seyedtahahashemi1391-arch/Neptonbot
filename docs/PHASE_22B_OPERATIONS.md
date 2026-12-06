@@ -175,3 +175,13 @@ Do not merge PR #66 or enable `NEPTON_MULTI_PLATFORM_ENABLED=1` until provider-b
 - After synchronizing with `main`, the code head `ceda784e7a6729606a337401048bd8591969764e` passed GitHub Actions run `47641784396`: both `unit-tests` and `postgres-integration` completed successfully.
 - The branch now has zero commits behind `main`; the sync merge commit is `d1b4216804436a14944060e3b57299e0802f4d81`.
 - This confirms CI only. No live provider tests were run, and PR #66 remains Draft pending the release blockers listed above.
+
+
+## Staging verification — 2026-12-06 11:36 UTC
+
+- Created an isolated Render Free web service, `neptonbot-staging`, in Frankfurt, pinned to PR #66 branch `feature/phase-22b-current-main` at commit `c74fb41ab1b12e6dcdbfe9529b1bf68c107627c2`. Its URL is https://neptonbot-staging.onrender.com. Auto Deploy is disabled.
+- Both staging builds completed successfully and the service became Live; Render recorded successful `HEAD /` and `GET /` responses (HTTP 200). This verifies dependency installation, import, Gunicorn startup, and basic HTTP liveness only.
+- The staging service was configured with synthetic, invalid provider credentials and a local SQLite database. With `NEPTON_MULTI_PLATFORM_ENABLED=1` and `NEPTON_ACTIVE_PLATFORMS=telegram,rubika`, logs confirmed `Multi-platform runtime started platforms=rubika,telegram`. Telegram/Rubika polling failed as expected with the synthetic credentials; no real provider account was accessed.
+- Platform worker loops also logged `OperationalError` while using the staging SQLite fallback. The connector logs expose only the exception type, so the precise SQLite cause is not established. This is not evidence of a production PostgreSQL failure; it is an unresolved staging-runtime finding that must be investigated before release.
+- The staging service was suspended after the bounded test to stop polling with synthetic credentials. It can be resumed for credential-backed tests after secure staging credentials and an isolated PostgreSQL database are configured.
+- Production Render service was not changed, no production deployment occurred, no real secret values were read or copied, and PR #66 remains Draft. No live receive/send, cursor, restart, or cancellation test has passed.

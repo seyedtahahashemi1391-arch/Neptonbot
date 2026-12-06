@@ -106,3 +106,11 @@ Do not merge PR #66, configure provider secrets, or enable multi-platform activa
 - PR #68 was squash-merged to main as `8ddfcd2eab6843a1e18b6d892e2a46cb6c28650c`. This updates only AutoPilot maintenance tooling and its test; it does not deploy or activate the NeptonBot runtime.
 - AutoPilot remains pending operational verification until a scheduled run on the new main commit completes successfully. The green CI result verifies tests, not the live Cloudflare AI integration.
 - The multi-platform PR remains Draft. Production remains on the existing Soroush Plus deployment; Telegram/Rubika live validation, Soroush inbound-schema confirmation, isolated PostgreSQL staging, and operational recovery drills are still blockers.
+
+
+## Temporary staging database — 2026-12-06 11:50 UTC
+
+- Created isolated Render PostgreSQL 18 instance `neptonbot-staging-db` (`dpg-dcaknhojo6nc73bnqup0-a`) in Frankfurt on the Free plan. Render reports that it expires on 2027-01-05; use only for temporary staging validation, not durable production data.
+- The staging web service remains suspended. Its `DATABASE_URL` has not been modified because the Render metadata connector does not expose the database connection URL. The workspace owner must copy the internal connection URL from the database's Render Dashboard page and add it as the staging service's `DATABASE_URL` secret.
+- The database IP allowlist is empty. The MCP SQL query endpoint cannot connect from its external network; do not broaden public access to work around this. The staging service is in the same Frankfurt region and should use Render's internal database URL.
+- Production database and service configuration remain unchanged.

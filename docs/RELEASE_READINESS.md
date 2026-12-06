@@ -73,3 +73,10 @@ Do not merge PR #66, configure provider secrets, or enable multi-platform activa
 - Render production remains on commit `32bd91f726d71f2558eff9fcd2c5a9d3a4bd31f7` from 2026-12-01. Auto Deploy is disabled. No deployment, runtime activation, database change, or secret-value read occurred during this checkpoint.
 - The Render service still has no configured health-check path. Multi-platform activation variables remain absent; production remains on its existing runtime.
 - Release blockers remain: credential-backed private-chat receive/send/restart tests for Telegram, Rubika, and Soroush Plus; authoritative Soroush inbound schema; live Rubika cursor/send/keypad validation; live `/cancel` delivery-boundary verification; Render health-check configuration; and backup/restore, alerting, and rollback drills.
+
+
+## Follow-up verification — 2026-12-06 11:05 UTC
+
+- After synchronizing with `main`, the code head `ceda784e7a6729606a337401048bd8591969764e` passed GitHub Actions run `47641784396`: both `unit-tests` and `postgres-integration` completed successfully.
+- The branch now has zero commits behind `main`; the sync merge commit is `d1b4216804436a14944060e3b57299e0802f4d81`.
+- This confirms CI only. No live provider tests were run, and PR #66 remains Draft pending the release blockers listed above.

@@ -200,3 +200,11 @@ Do not merge PR #66 or enable `NEPTON_MULTI_PLATFORM_ENABLED=1` until provider-b
 - PR #68 raised the bounded completion budget to 6,000 and changed context assembly to stop before adding an oversized source file rather than truncating it. Its exact head `6296da072125ec2caa3a0791fe6988a5ef1d6242` passed CI run `47645583439`: both `unit-tests` and `postgres-integration` succeeded, including AutoPilot syntax validation.
 - PR #68 was squash-merged into `main` as `8ddfcd2eab6843a1e18b6d892e2a46cb6c28650c`. This is a maintenance-agent fix only; no production bot runtime, provider credentials, Render configuration, or deployment was changed.
 - The next scheduled AutoPilot run on the new main commit must still complete successfully before the automation is considered operational. A green PR CI run does not prove that the external Cloudflare AI request will complete successfully.
+
+
+## Temporary PostgreSQL staging resource — 2026-12-06 11:50 UTC
+
+- Created a separate Render PostgreSQL 18 instance, `neptonbot-staging-db`, on the Free plan in Frankfurt (`dpg-dcaknhojo6nc73bnqup0-a`). Render reports an expiry date of 2027-01-05; this is temporary test infrastructure, not a durable production database.
+- The database is isolated from production. The MCP SQL query path cannot connect while the database IP allowlist is empty; do not open public access merely to make the MCP query work. The app should use the internal connection URL from the Render Dashboard because the staging web service is in the same region.
+- The connection URL is not exposed by the read-only Render metadata tool. The staging service remains suspended and its `DATABASE_URL` has not been changed. A workspace owner must add the database's internal URL as the staging service's `DATABASE_URL` secret in the Render Dashboard before resuming staging.
+- No production database, credentials, or deployment were changed.

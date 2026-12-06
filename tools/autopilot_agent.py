@@ -62,11 +62,9 @@ def context():
         rel = str(path.relative_to(ROOT))
         piece = f"\n\n===== {rel} =====\n{data}\n"
         if total + len(piece) > MAX_CONTEXT:
-            piece = piece[:MAX_CONTEXT-total]
+            break
         parts.append(piece)
         total += len(piece)
-        if total >= MAX_CONTEXT:
-            break
     return "".join(parts)
 
 def ask(task, source):
@@ -78,7 +76,7 @@ def ask(task, source):
       "Return ONLY valid JSON with string fields summary and patch. patch must be a unified diff beginning with diff --git, or empty. No shell commands.")
     payload = {"model": MODEL, "messages": [{"role":"system","content":system},
       {"role":"user","content":"Task policy:\n"+task[:10000]+"\n\nRead-only source context:\n"+source}],
-      "temperature":0.0,"max_completion_tokens":2500,
+      "temperature":0.0,"max_completion_tokens":6000,
       "chat_template_kwargs":{"enable_thinking":False},
       "response_format":{"type":"json_object"}}
     req = urllib.request.Request(url, data=json.dumps(payload).encode(),
